@@ -71,5 +71,13 @@ describe("V1.21 pinned public transport contract", () => {
       .toMatchObject({ status: "REJECT" });
     expect(validatePinnedTransportResponse(result.plan, { ...response, declaredContentLength: 2_000_000 }))
       .toMatchObject({ status: "REJECT" });
+    expect(validatePinnedTransportResponse(result.plan, { ...response, declaredContentLength: 1023 }))
+      .toMatchObject({ status: "REJECT" });
+    expect(validatePinnedTransportResponse(result.plan, { ...response, responseUrl: "https://other.example/" }))
+      .toMatchObject({ status: "REJECT" });
+    expect(validatePinnedTransportResponse(result.plan, { ...response, elapsedMs: 9000 }))
+      .toMatchObject({ status: "REJECT" });
+    expect(validatePinnedTransportResponse(result.plan, { ...response, contentType: "image/png" }))
+      .toMatchObject({ status: "REJECT" });
   });
 });
