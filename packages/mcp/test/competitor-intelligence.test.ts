@@ -62,7 +62,7 @@ describe("opportunity matrix and reports", () => {
   });
   it("exports provenance in Markdown and CSV", () => {
     const run: ResearchRun = { id:"run-1", createdAt:"2026-12-20T00:00:00.000Z", competitors:[{domain:"competitor.example"}], findings, warnings:["Coverage not guaranteed"], unavailableSources:[{source:"Crawler",reason:"Not implemented"}] };
-    expect(renderMarkdownReport(run, buildOpportunityMatrix(findings))).toContain("PUBLIC_OBSERVATION");
+    expect(renderMarkdownReport(run, buildOpportunityMatrix(findings))).toContain("PUBLIC\\_OBSERVATION");
     expect(findingsToCsv(findings)).toContain("CUSTOMER_GOOGLE_ACCOUNT");
   });
   it("neutralizes spreadsheet formula prefixes in untrusted CSV fields", () => {
@@ -96,14 +96,14 @@ describe("MCP report input guardrails", () => {
         scope: "market", confidence: "low", limitations: [],
       }],
       warnings: [], format: "markdown",
-    })).rejects.toThrow();
+    })).resolves.toMatchObject({ content: [{ text: expect.stringContaining("IP literals") }] });
   });
 
   it("rejects cross-origin landing pages in reports", async () => {
     await expect(server.tools.competitor_report.handler({
       competitors: [{ domain: "competitor.example", landingPages: ["https://other.example/page"] }],
       findings: [], warnings: [], format: "markdown",
-    })).rejects.toThrow(/declared origin/);
+    })).resolves.toMatchObject({ content: [{ text: expect.stringContaining("declared origin") }] });
   });
   it("rejects duplicate evidence IDs in comparison input", async () => {
     const duplicate = [
