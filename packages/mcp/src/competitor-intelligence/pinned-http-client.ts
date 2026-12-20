@@ -19,9 +19,11 @@ export type PinnedFetchResult =
 export function fetchPinnedPublicPage(plan: PinnedPublicRequestPlan): Promise<PinnedFetchResult> {
   return new Promise((resolve) => {
     let settled = false;
+    let deadline: ReturnType<typeof setTimeout> | undefined;
     const finish = (result: PinnedFetchResult) => {
       if (settled) return;
       settled = true;
+      if (deadline) clearTimeout(deadline);
       resolve(result);
     };
 
@@ -115,6 +117,7 @@ export function fetchPinnedPublicPage(plan: PinnedPublicRequestPlan): Promise<Pi
       });
     });
 
+    deadline = setTimeout(() => request.destroy(new Error("Request timed out")), plan.timeoutMs);
     request.setTimeout(plan.timeoutMs, () => {
       request.destroy(new Error("Request timed out"));
     });
