@@ -110,12 +110,12 @@ describe("MCP report input guardrails", () => {
       { id: "same", category: "ads", claim: "Public ad observed", sourcePlane: "PUBLIC_COMPETITOR", evidenceClass: "PUBLIC_OBSERVATION", sourceName: "Page", scope: "competitor", confidence: "high", limitations: [] },
       { id: "same", category: "ads", claim: "Customer ad data", sourcePlane: "CUSTOMER_GOOGLE_ACCOUNT", evidenceClass: "VERIFIED", sourceName: "Google Ads", scope: "customer", confidence: "high", limitations: [] },
     ];
-    await expect(server.tools.competitor_compare.handler({ findings: duplicate })).rejects.toThrow(/Duplicate evidence finding id/);
+    await expect(server.tools.competitor_compare.handler({ findings: duplicate })).resolves.toMatchObject({ content: [{ text: expect.stringContaining("Duplicate evidence finding id") }] });
   });
   it("rejects public competitor evidence incorrectly labelled with market scope", async () => {
     await expect(server.tools.competitor_compare.handler({ findings: [{
       id: "bad-scope", category: "ads", claim: "Public ad observed", sourcePlane: "PUBLIC_COMPETITOR",
       evidenceClass: "PUBLIC_OBSERVATION", sourceName: "Page", scope: "market", confidence: "high", limitations: [],
-    }] })).rejects.toThrow(/must use competitor scope/);
+    }] })).resolves.toMatchObject({ content: [{ text: expect.stringContaining("must use competitor scope") }] });
   });
 });
