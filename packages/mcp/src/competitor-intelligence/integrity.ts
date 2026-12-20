@@ -35,3 +35,13 @@ export function computeEvidenceRecordSha256(finding: EvidenceFinding): string {
   const payload = "competitor-evidence-record-v1\n" + canonicalize(finding);
   return createHash("sha256").update(payload, "utf8").digest("hex");
 }
+
+/**
+ * Computes an order-sensitive checksum for an evidence set.
+ * It detects changes to membership, order, or any included record; it does not authenticate sources.
+ */
+export function computeEvidenceSetSha256(findings: EvidenceFinding[]): string {
+  const recordDigests = findings.map(computeEvidenceRecordSha256);
+  const payload = "competitor-evidence-set-v1\\n" + JSON.stringify(recordDigests);
+  return createHash("sha256").update(payload, "utf8").digest("hex");
+}

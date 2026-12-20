@@ -4,7 +4,7 @@ import { registerAll } from "../src/server.js";
 import { fakeServer } from "./fakes.js";
 import {
   assertNoUnsupportedCompetitorKpiClaim, buildOpportunityMatrix, createFinding,
-  findingsToCsv, normalizePublicHttpUrl, renderMarkdownReport, computeEvidenceRecordSha256,
+  findingsToCsv, normalizePublicHttpUrl, renderMarkdownReport, computeEvidenceRecordSha256, computeEvidenceSetSha256,
   type EvidenceFinding, type ResearchRun,
 } from "../src/competitor-intelligence/index.js";
 
@@ -304,4 +304,39 @@ describe("V1.6 deterministic evidence record integrity", () => {
     expect(() => computeEvidenceRecordSha256({ ...finding, value: circular })).toThrow("circular references");
   });
 
+});
+
+
+describe("V1.7 evidence set integrity", () => {
+  const one: EvidenceFinding = {
+    id: "set-1", category: "landing-page", claim: "Observed page",
+    sourcePlane: "PUBLIC_COMPETITOR", evidenceClass: "PUBLIC_OBSERVATION",
+    sourceName: "Public page", observedAt: "2026-12-20T00:00:00.000Z",
+    scope: "competitor", confidence: "medium", limitations: [],
+  };
+  const two: EvidenceFinding = { ...one, id: "set-2", claim: "Second observation" };
+
+  it("is deterministic for the same ordered evidence set", () => {
+    expect(computeEvidenceSetSha256([one, two])).toBe(computeEvidenceSetSha256([one, two]));
+  });
+  it("changes when a record is omitted, added, reordered, or modified", () => {
+    const original = computeEvidenceSetSha256([one, two]);
+    expect(computeEvidenceSetSha256([one])).not.toBe(original);
+    expect(computeEvidenceSetSha256([one, two, { ...one, id: "set-3" }])).not.toBe(original);
+    expect(computeEvidenceSetSha256([two, one])).not.toBe(original);
+    expect(computeEvidenceSetSha256([one, { ...two, claim: "Edited" }])).not.toBe(original);
+  });
+  it("includes the evidence set checksum in Markdown and CSV exports", () => {
+    const digest = computeEvidenceSetSha256([one, two]);
+    const run: ResearchRun = {
+      id: "set-run", createdAt: "2026-12-20T00:00:00.000Z",
+      competitors: [], findings: [one, two], warnings: [], unavailableSources: [],
+    };
+    expect(renderMarkdownReport(run)).toContain("Evidence set SHA-256: " + digest);
+    expect(findingsToCsv([one, two])).toContain(digest);
+    expect(findingsToCsv([one, two]).split("\\n")[0]).toContain("evidenceSetSha256");
+  });
+  it("defines a stable checksum for an empty evidence set", () => {
+    expect(computeEvidenceSetSha256([])).toMatch(/^[a-f0-9]{64}$/);
+  });
 });

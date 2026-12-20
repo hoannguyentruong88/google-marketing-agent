@@ -1,5 +1,5 @@
 import type { EvidenceFinding, Opportunity, ResearchRun } from "./types.js";
-import { computeEvidenceRecordSha256 } from "./integrity.js";
+import { computeEvidenceRecordSha256, computeEvidenceSetSha256 } from "./integrity.js";
 const markdownText = (value: unknown) => String(value ?? "")
   .replace(/[\r\n]+/g, " ")
   .replace(/([\\\x60*_{}\[\]()#+.!|<>])/g, "\\$1");
@@ -14,6 +14,8 @@ export function renderMarkdownReport(run: ResearchRun, opportunities: Opportunit
     "- Run ID: " + markdownText(run.id),
     "- Created: " + markdownText(run.createdAt),
     "- Competitors: " + (run.competitors.map(x => markdownText(x.domain)).join(", ") || "None"),
+    "- Evidence count: " + run.findings.length,
+    "- Evidence set SHA-256: " + computeEvidenceSetSha256(run.findings),
     "", "## Evidence register", "",
     "| ID | Category | Scope | Evidence | Source | Observed at | Confidence | Record SHA-256 |",
     "|---|---|---|---|---|---|---|---|"
@@ -39,11 +41,11 @@ export function renderMarkdownReport(run: ResearchRun, opportunities: Opportunit
   lines.push("## Warnings and unavailable sources", "");
   for (const w of run.warnings) lines.push("- " + markdownText(w));
   for (const u of run.unavailableSources) lines.push("- " + markdownText(u.source) + ": " + markdownText(u.reason));
-  lines.push("", "## Limitations", "", "Record SHA-256 values are deterministic checksums of the exported evidence records. They can detect changes to a record but do not authenticate the source or prove that a claim is true. This release does not crawl competitor websites or query an Ads Transparency Center API. Public signals do not reveal competitor spend, budget, CPA, ROAS, revenue, conversion rate or internal bidding strategy. Missing evidence is not proof of absence.");
+  lines.push("", "## Limitations", "", "Record SHA-256 values are deterministic checksums of individual evidence records. The evidence-set SHA-256 is an order-sensitive checksum over the ordered list of record checksums; it can detect record omission, insertion, reordering, or modification. They can detect changes to a record but do not authenticate the source or prove that a claim is true. This release does not crawl competitor websites or query an Ads Transparency Center API. Public signals do not reveal competitor spend, budget, CPA, ROAS, revenue, conversion rate or internal bidding strategy. Missing evidence is not proof of absence.");
   return lines.join("\n");
 }
 export function findingsToCsv(findings: EvidenceFinding[]): string {
-  const header = ["id","category","scope","sourcePlane","evidenceClass","claim","sourceName","sourceUrl","observedAt","confidence","provenanceRecordId","provenanceSourceType","collectedAt","coverageStatus","measurementDefinition","recordSha256","limitations"];
-  return [header,...findings.map(f=>[f.id,f.category,f.scope,f.sourcePlane,f.evidenceClass,f.claim,f.sourceName,f.sourceUrl??"",f.observedAt,f.confidence,f.provenance?.sourceRecordId??"",f.provenance?.sourceType??"",f.provenance?.collectedAt??"",f.provenance?.coverageStatus??"",f.provenance?.measurementDefinition??"",computeEvidenceRecordSha256(f),f.limitations.join("; ")])]
+  const header = ["id","category","scope","sourcePlane","evidenceClass","claim","sourceName","sourceUrl","observedAt","confidence","provenanceRecordId","provenanceSourceType","collectedAt","coverageStatus","measurementDefinition","recordSha256","evidenceSetSha256","limitations"];
+  return [header,...findings.map(f=>[f.id,f.category,f.scope,f.sourcePlane,f.evidenceClass,f.claim,f.sourceName,f.sourceUrl??"",f.observedAt,f.confidence,f.provenance?.sourceRecordId??"",f.provenance?.sourceType??"",f.provenance?.collectedAt??"",f.provenance?.coverageStatus??"",f.provenance?.measurementDefinition??"",computeEvidenceRecordSha256(f),computeEvidenceSetSha256(findings),f.limitations.join("; ")])]
     .map(row=>row.map(csvCell).join(",")).join("\n");
 }
