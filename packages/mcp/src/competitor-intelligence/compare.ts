@@ -25,11 +25,23 @@ function comparisonFingerprint(finding: EvidenceFinding): string | undefined {
   });
 }
 
-function sourceIdentity(finding: EvidenceFinding): string {
-  if (finding.provenance?.sourceRecordId) {
-    return "record:" + finding.provenance.sourceType + ":" + finding.provenance.sourceRecordId;
+function normalizedSourceUrl(url: string): string {
+  try {
+    const parsed = new URL(url.trim());
+    parsed.hash = "";
+    parsed.hostname = parsed.hostname.toLowerCase();
+    return parsed.href;
+  } catch {
+    return url.trim().toLowerCase();
   }
-  if (finding.sourceUrl) return "url:" + finding.sourceUrl.trim().toLowerCase();
+}
+
+function sourceIdentity(finding: EvidenceFinding): string {
+  const recordId = finding.provenance?.sourceRecordId?.trim();
+  if (recordId) {
+    return "record:" + finding.provenance!.sourceType + ":" + recordId;
+  }
+  if (finding.sourceUrl) return "url:" + normalizedSourceUrl(finding.sourceUrl);
   return "source:" + finding.sourceName.trim().toLowerCase() + ":" + finding.observedAt;
 }
 
@@ -42,7 +54,7 @@ export function buildOpportunityMatrix(findings: EvidenceFinding[]): Opportunity
     if (!fingerprint) continue;
     const groupKey = JSON.stringify([finding.category.trim().toLowerCase(), fingerprint]);
     const sourceEvidenceKey = JSON.stringify([groupKey, finding.scope, sourceIdentity(finding)]);
-    // Repeated records from the same source cannot inflate the evidence list.
+    // Repeated records from the same canonical source cannot inflate evidence.
     if (seenSourceEvidence.has(sourceEvidenceKey)) continue;
     seenSourceEvidence.add(sourceEvidenceKey);
     groups.set(groupKey, [...(groups.get(groupKey) ?? []), finding]);
