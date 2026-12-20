@@ -64,7 +64,7 @@ export function fetchPinnedPublicPage(plan: PinnedPublicRequestPlan): Promise<Pi
       const rawLength = incoming.headers["content-length"];
       let declaredContentLength: number | undefined;
       if (rawLength !== undefined) {
-        if (Array.isArray(rawLength) || !/^\\d+$/.test(rawLength)) {
+        if (Array.isArray(rawLength) || !/^\d+$/.test(rawLength)) {
           request.destroy();
           finish({ status: "REJECTED", reason: "Declared Content-Length is malformed" });
           return;
