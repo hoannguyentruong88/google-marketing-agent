@@ -61,7 +61,7 @@ export function registerCompetitorIntelligenceTools(tool: Tool) {
       if (finding.scope === "customer" && finding.sourcePlane === "PUBLIC_COMPETITOR") throw new Error("Public competitor data cannot be customer-scoped");
       if (finding.evidenceClass === "THIRD_PARTY_ESTIMATE" && finding.sourcePlane !== "THIRD_PARTY_PROVIDER") throw new Error("Third-party estimates require THIRD_PARTY_PROVIDER");
       if (finding.sourceUrl && !["http:", "https:"].includes(new URL(finding.sourceUrl).protocol)) throw new Error("Evidence URLs must use HTTP(S)");
-      if (finding.scope === "competitor" && finding.sourcePlane === "PUBLIC_COMPETITOR" && /\\b(spend|budget|cpa|roas|revenue|conversion rate|bid strategy)\\b/i.test(finding.claim)) {
+      if (finding.scope === "competitor" && finding.sourcePlane === "PUBLIC_COMPETITOR" && new RegExp(String.raw` + "`" + String.raw`(spend|budget|cpa|roas|revenue|conversion rate|bid strategy)` + "`" + String.raw`, "i").test(finding.claim)) {
         throw new Error("Public observations cannot substantiate competitor financial or performance KPIs");
       }
     }
