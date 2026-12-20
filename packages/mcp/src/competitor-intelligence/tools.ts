@@ -13,7 +13,12 @@ const competitorSchema = z.object({
   landingPages: z.array(z.string().url()).max(10).optional(),
 });
 const findingSchema = z.object({
-  id: z.string().min(1), category: z.string().min(1), claim: z.string().min(1), comparison: z.object({\n    intent: z.string().trim().min(1).max(160), market: z.string().trim().min(1).max(80),\n    device: z.enum(["desktop","mobile","tablet","all"]),\n    dateRange: z.object({ start: z.string().date(), end: z.string().date() }),\n    measurement: z.string().trim().min(1).max(160),\n  }).optional(),
+  id: z.string().min(1), category: z.string().min(1), claim: z.string().min(1), comparison: z.object({
+    intent: z.string().trim().min(1).max(160), market: z.string().trim().min(1).max(80),
+    device: z.enum(["desktop","mobile","tablet","all"]),
+    dateRange: z.object({ start: z.string().date(), end: z.string().date() }),
+    measurement: z.string().trim().min(1).max(160),
+  }).optional(),
   sourcePlane: z.enum(["PUBLIC_COMPETITOR","CUSTOMER_GOOGLE_ACCOUNT","THIRD_PARTY_PROVIDER","USER_SUPPLIED"]),
   evidenceClass: z.enum(["VERIFIED","PUBLIC_OBSERVATION","THIRD_PARTY_ESTIMATE","INFERENCE","UNKNOWN"]),
   sourceName: z.string().min(1), sourceUrl: z.string().url().optional(), observedAt: z.string().datetime().optional(),
@@ -45,6 +50,7 @@ function validateFindings(findings: EvidenceFinding[]): void {
     if (ids.has(finding.id)) throw new Error(`Duplicate evidence finding id: ${finding.id}`);
     ids.add(finding.id);
     assertEvidencePolicy(finding);
+    if (finding.comparison) validateComparisonDimensions(finding.comparison);
     if (finding.sourceUrl) normalizePublicHttpUrl(finding.sourceUrl);
   }
 }
