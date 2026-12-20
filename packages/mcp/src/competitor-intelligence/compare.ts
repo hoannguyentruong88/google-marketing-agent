@@ -13,9 +13,20 @@ function normalizeDimension(value: string): string {
   return value.trim().toLowerCase().replace(/\s+/g, " ");
 }
 
+function isValidDateOnly(value: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const parsed = new Date(`${value}T00:00:00.000Z`);
+  return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
+}
+
 function comparisonFingerprint(finding: EvidenceFinding): string | undefined {
   const comparison = finding.comparison;
-  if (!comparison || comparison.dateRange.start > comparison.dateRange.end) return undefined;
+  if (
+    !comparison ||
+    !isValidDateOnly(comparison.dateRange.start) ||
+    !isValidDateOnly(comparison.dateRange.end) ||
+    comparison.dateRange.start > comparison.dateRange.end
+  ) return undefined;
   return JSON.stringify({
     intent: normalizeDimension(comparison.intent),
     market: normalizeDimension(comparison.market),
