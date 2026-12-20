@@ -23,6 +23,13 @@ const findingSchema = z.object({
   evidenceClass: z.enum(["VERIFIED","PUBLIC_OBSERVATION","THIRD_PARTY_ESTIMATE","INFERENCE","UNKNOWN"]),
   sourceName: z.string().min(1), sourceUrl: z.string().url().optional(), observedAt: z.string().datetime().optional(),
   scope: z.enum(["competitor","customer","market"]), confidence: z.enum(["high","medium","low"]),
+  provenance: z.object({
+    sourceRecordId: z.string().trim().min(1).max(200),
+    sourceType: z.enum(["google_ads","ga4","gsc","gtm","public_page","third_party","user_supplied"]),
+    collectedAt: z.string().datetime(),
+    coverageStatus: z.enum(["complete","partial","unknown"]),
+    measurementDefinition: z.string().trim().min(1).max(200).optional(),
+  }).optional(),
   limitations: z.array(z.string()).default([]),
 });
 const findingsSchema = z.array(findingSchema).max(500);
@@ -51,6 +58,11 @@ function validateFindings(findings: EvidenceFinding[]): void {
     ids.add(finding.id);
     assertEvidencePolicy(finding);
     if (finding.comparison) validateComparisonDimensions(finding.comparison);
+    if (finding.provenance?.measurementDefinition && finding.comparison &&
+        finding.provenance.measurementDefinition.trim().toLowerCase().replace(/\\s+/g, " ") !==
+        finding.comparison.measurement.trim().toLowerCase().replace(/\\s+/g, " ")) {
+      throw new Error(`Evidence ${finding.id} measurementDefinition does not match comparison.measurement`);
+    }
     if (finding.sourceUrl) normalizePublicHttpUrl(finding.sourceUrl);
   }
 }
