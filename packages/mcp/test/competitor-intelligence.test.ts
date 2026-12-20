@@ -607,3 +607,49 @@ describe("V1.30 deterministic duplicate representative selection", () => {
     expect(reverse.evidenceIds).toEqual(forward.evidenceIds);
   });
 });
+
+
+describe("V1.31 comparison date-range validation", () => {
+  const publicFinding: EvidenceFinding = {
+    id: "date-valid-public", category: "landing-page",
+    comparison: { intent: "demo", market: "US", device: "all", dateRange: { start: "2026-12-01", end: "2026-12-20" }, measurement: "page presence" },
+    claim: "Public demo page", sourcePlane: "PUBLIC_COMPETITOR",
+    evidenceClass: "PUBLIC_OBSERVATION", sourceName: "Competitor page",
+    sourceUrl: "https://competitor.example/demo", observedAt: "2026-12-20T08:00:00.000Z",
+    scope: "competitor", confidence: "low", limitations: [],
+  };
+  const customerFinding: EvidenceFinding = {
+    id: "date-valid-customer", category: "landing-page",
+    comparison: { ...publicFinding.comparison! },
+    claim: "Customer page presence", sourcePlane: "CUSTOMER_GOOGLE_ACCOUNT",
+    evidenceClass: "VERIFIED", sourceName: "Customer GSC",
+    observedAt: "2026-12-20T08:00:00.000Z", scope: "customer",
+    confidence: "medium", limitations: [],
+  };
+
+  it("keeps valid leap-day date ranges comparable", () => {
+    const leapPublic = {
+      ...publicFinding,
+      comparison: { ...publicFinding.comparison!, dateRange: { start: "2024-02-29", end: "2024-03-01" } },
+    };
+    const leapCustomer = {
+      ...customerFinding,
+      comparison: { ...customerFinding.comparison!, dateRange: { start: "2024-02-29", end: "2024-03-01" } },
+    };
+    expect(buildOpportunityMatrix([leapPublic, leapCustomer])).toHaveLength(1);
+  });
+
+  it.each([
+    ["impossible month", "2026-13-01", "2026-12-20"],
+    ["impossible day", "2026-02-30", "2026-12-20"],
+    ["non-padded date", "2026-2-01", "2026-12-20"],
+    ["timestamp instead of date-only", "2026-12-01T00:00:00Z", "2026-12-20"],
+    ["reversed range", "2026-12-21", "2026-12-20"],
+  ])("does not compare an invalid %s range", (_label, start, end) => {
+    const invalid = {
+      ...publicFinding,
+      comparison: { ...publicFinding.comparison!, dateRange: { start, end } },
+    };
+    expect(buildOpportunityMatrix([invalid, customerFinding])).toHaveLength(0);
+  });
+});
