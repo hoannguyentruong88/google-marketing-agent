@@ -102,7 +102,7 @@ export function fetchPinnedPublicPage(plan: PinnedPublicRequestPlan): Promise<Pi
       const response: PinnedTransportResponse = {
           requestedUrl: plan.url,
           responseUrl: plan.url,
-          connectedAddress: socket.remoteAddress ?? "",
+          connectedAddress: (socket.remoteAddress ?? "").replace(/^::ffff:(\\d+\\.\\d+\\.\\d+\\.\\d+)$/i, "$1"),
           statusCode: incoming.statusCode ?? 0,
           elapsedMs: performance.now() - started,
           bodyBytes,
