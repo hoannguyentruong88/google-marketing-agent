@@ -5,7 +5,7 @@ import { assertEvidencePolicy } from "./evidence.js";
 import { buildOpportunityMatrix } from "./compare.js";
 import { renderMarkdownReport, findingsToCsv } from "./report.js";
 import { normalizePublicHttpUrl } from "./url-safety.js";
-import type { EvidenceFinding, ResearchRun } from "./types.js";
+import type { ComparisonDimensions, EvidenceFinding, ResearchRun } from "./types.js";
 
 const competitorSchema = z.object({
   domain: z.string().min(1).max(253),
@@ -13,7 +13,12 @@ const competitorSchema = z.object({
   landingPages: z.array(z.string().url()).max(10).optional(),
 });
 const findingSchema = z.object({
-  id: z.string().min(1), category: z.string().min(1), claim: z.string().min(1), comparisonKey: z.string().trim().min(1).max(160).optional(),
+  id: z.string().min(1), category: z.string().min(1), claim: z.string().min(1), comparison: z.object({
+    intent: z.string().trim().min(1).max(160), market: z.string().trim().min(1).max(80),
+    device: z.enum(["desktop","mobile","tablet","all"]),
+    dateRange: z.object({ start: z.string().date(), end: z.string().date() }),
+    measurement: z.string().trim().min(1).max(160),
+  }).optional(),
   sourcePlane: z.enum(["PUBLIC_COMPETITOR","CUSTOMER_GOOGLE_ACCOUNT","THIRD_PARTY_PROVIDER","USER_SUPPLIED"]),
   evidenceClass: z.enum(["VERIFIED","PUBLIC_OBSERVATION","THIRD_PARTY_ESTIMATE","INFERENCE","UNKNOWN"]),
   sourceName: z.string().min(1), sourceUrl: z.string().url().optional(), observedAt: z.string().datetime().optional(),
@@ -33,12 +38,19 @@ function normalizeCompetitor(c: { domain: string; label?: string; landingPages?:
   return { ...c, domain: url.hostname, homepage: url.origin, landingPages: pages };
 }
 
+function validateComparisonDimensions(comparison: ComparisonDimensions): void {
+  if (comparison.dateRange.start > comparison.dateRange.end) {
+    throw new Error("Comparison dateRange.start must be on or before dateRange.end");
+  }
+}
+
 function validateFindings(findings: EvidenceFinding[]): void {
   const ids = new Set<string>();
   for (const finding of findings) {
     if (ids.has(finding.id)) throw new Error(`Duplicate evidence finding id: ${finding.id}`);
     ids.add(finding.id);
     assertEvidencePolicy(finding);
+    if (finding.comparison) validateComparisonDimensions(finding.comparison);
     if (finding.sourceUrl) normalizePublicHttpUrl(finding.sourceUrl);
   }
 }
