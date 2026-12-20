@@ -21,6 +21,17 @@ const findingSchema = z.object({
 });
 const findingsSchema = z.array(findingSchema).max(500);
 
+function normalizeCompetitor(c: { domain: string; label?: string; landingPages?: string[] }) {
+  const url = normalizePublicHttpUrl(c.domain);
+  const pages = (c.landingPages ?? []).map((page) => normalizePublicHttpUrl(page).href);
+  for (const page of pages) {
+    if (new URL(page).origin !== url.origin) {
+      throw new Error("Landing pages must be on the competitor's declared origin");
+    }
+  }
+  return { ...c, domain: url.hostname, homepage: url.origin, landingPages: pages };
+}
+
 function validateFindings(findings: EvidenceFinding[]): void {
   for (const finding of findings) {
     if (finding.scope === "competitor" && finding.sourcePlane === "CUSTOMER_GOOGLE_ACCOUNT") {
@@ -32,9 +43,7 @@ function validateFindings(findings: EvidenceFinding[]): void {
     if (finding.evidenceClass === "THIRD_PARTY_ESTIMATE" && finding.sourcePlane !== "THIRD_PARTY_PROVIDER") {
       throw new Error("Third-party estimates require THIRD_PARTY_PROVIDER");
     }
-    if (finding.sourceUrl && !["http:", "https:"].includes(new URL(finding.sourceUrl).protocol)) {
-      throw new Error("Evidence URLs must use HTTP(S)");
-    }
+    if (finding.sourceUrl) normalizePublicHttpUrl(finding.sourceUrl);
     if (finding.scope === "competitor" && finding.sourcePlane === "PUBLIC_COMPETITOR" &&
       new RegExp("\\b(spend|budget|cpa|roas|revenue|conversion rate|bid strategy)\\b", "i").test(finding.claim)) {
       throw new Error("Public observations cannot substantiate competitor financial or performance KPIs");
@@ -49,12 +58,7 @@ export function registerCompetitorIntelligenceTools(tool: Tool) {
     country: z.string().length(2).optional(),
     locale: z.string().max(35).optional(),
   }, async (args) => {
-    const normalized = args.competitors.map((c) => {
-      const url = normalizePublicHttpUrl(c.domain);
-      const pages = (c.landingPages ?? []).map((p) => normalizePublicHttpUrl(p).href);
-      for (const p of pages) if (new URL(p).origin !== url.origin) throw new Error("Landing pages must be on the competitor's declared origin");
-      return { ...c, domain: url.hostname, homepage: url.origin, landingPages: pages };
-    });
+    const normalized = args.competitors.map(normalizeCompetitor);
     return text(JSON.stringify({
       status: "SCOPE_READY_NOT_CRAWLED",
       competitors: normalized,
@@ -91,7 +95,7 @@ export function registerCompetitorIntelligenceTools(tool: Tool) {
     validateFindings(findings);
     const run: ResearchRun = {
       id: `ci-${Date.now()}`, createdAt: new Date().toISOString(),
-      competitors: args.competitors.map(c => ({ ...c, domain: normalizePublicHttpUrl(c.domain).hostname })),
+      competitors: args.competitors.map(normalizeCompetitor),
       findings, warnings: args.warnings,
       unavailableSources: [{ source: "Automated public-site crawler", reason: "Not implemented in this release" }, { source: "Ads Transparency Center API", reason: "No official API integration is configured" }]
     };
