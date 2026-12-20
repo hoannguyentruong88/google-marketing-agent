@@ -88,6 +88,14 @@ export function fetchPinnedPublicPage(
         }
       }) as never,
     }, (incoming) => {
+      // Capture peer and TLS state as soon as response headers arrive. Some
+      // runtimes clear socket address metadata after the response stream ends.
+      const socket = incoming.socket as typeof incoming.socket & {
+        remoteAddress?: string;
+        authorized?: boolean;
+      };
+      const connectedAddress = normalizeSocketAddress(socket.remoteAddress);
+      const tlsAuthorized = socket.authorized === true;
       const chunks: Buffer[] = [];
       let bodyBytes = 0;
       const rawLength = incoming.headers["content-length"];
@@ -120,10 +128,6 @@ export function fetchPinnedPublicPage(
         reason: error.message || "Response stream failed",
       }));
       incoming.on("end", () => {
-        const socket = incoming.socket as typeof incoming.socket & {
-          remoteAddress?: string;
-          authorized?: boolean;
-        };
         if (declaredContentLength !== undefined && declaredContentLength !== bodyBytes) {
           finish({ status: "REJECTED", reason: "Observed body size does not match declared Content-Length" });
           return;
@@ -131,14 +135,14 @@ export function fetchPinnedPublicPage(
       const response: PinnedTransportResponse = {
           requestedUrl: plan.url,
           responseUrl: plan.url,
-          connectedAddress: normalizeSocketAddress(socket.remoteAddress),
+          connectedAddress,
           statusCode: incoming.statusCode ?? 0,
           elapsedMs: performance.now() - started,
           bodyBytes,
           ...(declaredContentLength === undefined ? {} : { declaredContentLength }),
           ...(typeof incoming.headers["content-type"] === "string"
             ? { contentType: incoming.headers["content-type"] } : {}),
-          ...(plan.protocol === "https:" ? { tlsAuthorized: socket.authorized === true } : {}),
+          ...(plan.protocol === "https:" ? { tlsAuthorized } : {}),
           redirectCount: 0,
         };
         const validation = validatePinnedTransportResponse(plan, response);
