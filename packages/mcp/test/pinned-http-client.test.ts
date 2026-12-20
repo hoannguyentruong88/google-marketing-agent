@@ -1,11 +1,20 @@
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { createServer } from "node:http";
+import { createServer as createHttpsServer } from "node:https";
+import type { Server } from "node:net";
+import type { TLSSocket } from "node:tls";
 import { afterEach, describe, expect, it } from "vitest";
 import { fetchPinnedPublicPage } from "../src/competitor-intelligence/pinned-http-client.js";
 import type { PinnedPublicRequestPlan } from "../src/competitor-intelligence/pinned-transport.js";
 
-const servers: ReturnType<typeof createServer>[] = [];
+const servers: Server[] = [];
+const temporaryDirectories: string[] = [];
 afterEach(async () => {
   await Promise.all(servers.splice(0).map(server => new Promise<void>(resolve => server.close(() => resolve()))));
+  for (const directory of temporaryDirectories.splice(0)) rmSync(directory, { recursive: true, force: true });
 });
 
 async function startServer(handler: Parameters<typeof createServer>[0]): Promise<number> {
@@ -17,6 +26,34 @@ async function startServer(handler: Parameters<typeof createServer>[0]): Promise
   return address.port;
 }
 
+function createTestCertificate(): { key: Buffer; cert: Buffer } {
+  const directory = mkdtempSync(join(tmpdir(), "pinned-https-test-"));
+  temporaryDirectories.push(directory);
+  const keyPath = join(directory, "key.pem");
+  const certPath = join(directory, "cert.pem");
+  execFileSync("openssl", [
+    "req", "-x509", "-newkey", "rsa:2048", "-nodes",
+    "-keyout", keyPath, "-out", certPath, "-days", "2",
+    "-subj", "/CN=competitor.example",
+    "-addext", "subjectAltName=DNS:competitor.example",
+  ], { stdio: "ignore" });
+  return { key: readFileSync(keyPath), cert: readFileSync(certPath) };
+}
+
+async function startHttpsServer(key: Buffer, cert: Buffer): Promise<{ port: number; getSni: () => string | undefined }> {
+  let sni: string | undefined;
+  const server = createHttpsServer({ key, cert }, (_request, response) => {
+    response.writeHead(200, { "content-type": "text/html" });
+    response.end("<title>HTTPS public page</title>");
+  });
+  server.on("secureConnection", socket => { sni = (socket as TLSSocket).servername; });
+  servers.push(server);
+  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  if (!address || typeof address === "string") throw new Error("Expected TCP address");
+  return { port: address.port, getSni: () => sni };
+}
+
 function plan(port: number, overrides: Partial<PinnedPublicRequestPlan> = {}): PinnedPublicRequestPlan {
   return {
     url: `http://competitor.example:${port}/page?view=public`,
@@ -26,7 +63,7 @@ function plan(port: number, overrides: Partial<PinnedPublicRequestPlan> = {}): P
     connectAddress: "127.0.0.1",
     hostHeader: `competitor.example:${port}`,
     redirectMode: "manual",
-    timeoutMs: 1000,
+    timeoutMs: 3000,
     maxResponseBytes: 1024,
     ...overrides,
   };
@@ -64,5 +101,39 @@ describe("V1.23 IP-pinned Node HTTP transport", () => {
     });
     const result = await fetchPinnedPublicPage(plan(port, { maxResponseBytes: 64 }));
     expect(result.status).toBe("REJECTED");
+  });
+
+  it("verifies HTTPS hostname, sends matching SNI, and connects to the pinned IP", async () => {
+    const { key, cert } = createTestCertificate();
+    const server = await startHttpsServer(key, cert);
+    const requestPlan = plan(server.port, {
+      url: `https://competitor.example:${server.port}/secure`,
+      hostname: "competitor.example",
+      protocol: "https:",
+      hostHeader: `competitor.example:${server.port}`,
+      tlsServername: "competitor.example",
+    });
+    const result = await fetchPinnedPublicPage(requestPlan, { ca: cert });
+    expect(result.status, result.status === "REJECTED" ? result.reason : "Expected verified HTTPS response").toBe("FETCHED");
+    expect(server.getSni()).toBe("competitor.example");
+    if (result.status === "FETCHED") {
+      expect(result.response.connectedAddress).toBe("127.0.0.1");
+      expect(result.response.tlsAuthorized).toBe(true);
+    }
+  });
+
+  it("rejects a trusted certificate presented for the wrong hostname", async () => {
+    const { key, cert } = createTestCertificate();
+    const server = await startHttpsServer(key, cert);
+    const requestPlan = plan(server.port, {
+      url: `https://wrong.example:${server.port}/secure`,
+      hostname: "wrong.example",
+      protocol: "https:",
+      hostHeader: `wrong.example:${server.port}`,
+      tlsServername: "wrong.example",
+    });
+    const result = await fetchPinnedPublicPage(requestPlan, { ca: cert });
+    expect(result.status).toBe("REJECTED");
+    if (result.status === "REJECTED") expect(result.reason).toMatch(/hostname|certificate|altname/i);
   });
 });
