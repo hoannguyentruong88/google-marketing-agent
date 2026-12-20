@@ -268,20 +268,26 @@ describe("V1.4 source coverage and evidence integrity", () => {
 
 
 describe("V1.6 deterministic evidence record integrity", () => {
+  const finding: EvidenceFinding = {
+    id: "hash-1", category: "landing-page", claim: "Observed page",
+    sourcePlane: "PUBLIC_COMPETITOR", evidenceClass: "PUBLIC_OBSERVATION",
+    sourceName: "Public page", sourceUrl: "https://competitor.example/page",
+    observedAt: "2026-12-20T00:00:00.000Z", scope: "competitor",
+    confidence: "medium", limitations: ["Snapshot only"],
+  };
   it("produces the same SHA-256 when object key insertion order differs", () => {
-    const first = findings[0];
-    const reordered = Object.fromEntries(Object.entries(first).reverse()) as unknown as EvidenceFinding;
-    expect(computeEvidenceRecordSha256(first)).toBe(computeEvidenceRecordSha256(reordered));
+    const reordered = Object.fromEntries(Object.entries(finding).reverse()) as unknown as EvidenceFinding;
+    expect(computeEvidenceRecordSha256(finding)).toBe(computeEvidenceRecordSha256(reordered));
   });
   it("changes the checksum when evidence content changes", () => {
-    expect(computeEvidenceRecordSha256(findings[0])).not.toBe(
-      computeEvidenceRecordSha256({ ...findings[0], claim: "Changed claim" }),
+    expect(computeEvidenceRecordSha256(finding)).not.toBe(
+      computeEvidenceRecordSha256({ ...finding, claim: "Changed claim" }),
     );
   });
   it("exports the record checksum in Markdown and CSV", () => {
-    const digest = computeEvidenceRecordSha256(findings[0]);
-    const run: ResearchRun = { id: "hash-run", createdAt: "2026-12-20T00:00:00.000Z", competitors: [], findings: [findings[0]], warnings: [], unavailableSources: [] };
+    const digest = computeEvidenceRecordSha256(finding);
+    const run: ResearchRun = { id: "hash-run", createdAt: "2026-12-20T00:00:00.000Z", competitors: [], findings: [finding], warnings: [], unavailableSources: [] };
     expect(renderMarkdownReport(run)).toContain(digest);
-    expect(findingsToCsv([findings[0]])).toContain(digest);
+    expect(findingsToCsv([finding])).toContain(digest);
   });
 });
