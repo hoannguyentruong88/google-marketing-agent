@@ -7,6 +7,18 @@ import {
   type PinnedTransportResponse,
 } from "./pinned-transport.js";
 
+function normalizeSocketAddress(address: string | undefined): string {
+  if (!address) return "";
+  const mapped = /^::ffff:(.+)$/i.exec(address);
+  if (!mapped) return address;
+  const ipv4 = mapped[1];
+  if (/^(?:\\d{1,3}\\.){3}\\d{1,3}$/.test(ipv4)) return ipv4;
+  const hex = /^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i.exec(ipv4);
+  if (!hex) return address;
+  const value = (Number.parseInt(hex[1], 16) * 0x10000) + Number.parseInt(hex[2], 16);
+  return [value >>> 24, (value >>> 16) & 255, (value >>> 8) & 255, value & 255].join(".");
+}
+
 export type PinnedFetchResult =
   | { status: "FETCHED"; response: PinnedTransportResponse; body: Buffer }
   | { status: "REJECTED"; reason: string };
@@ -119,7 +131,7 @@ export function fetchPinnedPublicPage(
       const response: PinnedTransportResponse = {
           requestedUrl: plan.url,
           responseUrl: plan.url,
-          connectedAddress: (socket.remoteAddress ?? "").replace(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/i, "$1"),
+          connectedAddress: normalizeSocketAddress(socket.remoteAddress),
           statusCode: incoming.statusCode ?? 0,
           elapsedMs: performance.now() - started,
           bodyBytes,
