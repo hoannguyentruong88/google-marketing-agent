@@ -1,4 +1,5 @@
 import type { EvidenceFinding, EvidenceProvenance, SourcePlane } from "./types.js";
+import { getCanonicalSourceIdentity } from "./cross-source-consistency.js";
 
 export type CoverageStatus = "complete" | "partial" | "unknown";
 
@@ -187,16 +188,16 @@ function evaluateSingleSource(input: SourceCoverageInput): SourceCoverageEntry {
 
   const status: CoverageStatus = input.coverageStatus ?? "unknown";
   if (status === "complete") {
-    limitations.push("Declared complete without unit counts; completeness is caller-asserted, not independently verified");
+    limitations.push("Declared complete without unit counts; completeness is caller-asserted and numeric coverage score is withheld");
     return {
       sourceId,
       sourceType: input.sourceType,
       sourcePlane: input.sourcePlane,
       status: "complete",
-      score: 1,
+      score: null,
       observedUnits: null,
       expectedUnits: null,
-      rationale: "Caller-declared complete coverage without explicit unit counts",
+      rationale: "Caller-declared complete coverage without explicit unit counts; numeric score withheld",
       limitations: [...new Set(limitations)],
     };
   }
@@ -311,32 +312,51 @@ function inferFallbackSourceType(sourcePlane: SourcePlane): EvidenceProvenance["
   }
 }
 
+const COVERAGE_CONSERVATIVE_RANK: Record<CoverageStatus, number> = {
+  unknown: 0,
+  partial: 1,
+  complete: 2,
+};
+
 /**
- * Derives an explainable source coverage report directly from EvidenceFinding records.
- * Findings without provenance are recorded as unknown coverage rather than zero.
+ * Derives an explainable source coverage report directly from EvidenceFinding records,
+ * aggregated by canonical source identity so duplicate records from the same source do not
+ * inflate source counts. Findings without provenance are recorded as unknown rather than zero.
  */
 export function scoreFindingsCoverage(findings: EvidenceFinding[]): SourceCoverageReport {
   if (!Array.isArray(findings)) {
     throw new Error("Findings must be an array");
   }
-  const inputs: SourceCoverageInput[] = findings.map((finding, index) => {
-    const sourceId = typeof finding?.id === "string" && finding.id.trim()
-      ? finding.id.trim()
-      : `finding-${index}`;
-    const provenance = finding?.provenance;
+  const byCanonicalSource = new Map<string, SourceCoverageInput>();
+  for (const finding of findings) {
+    if (!finding || typeof finding !== "object") {
+      throw new Error("Each finding must be an object");
+    }
+    const sourceId = getCanonicalSourceIdentity(finding);
+    const provenance = finding.provenance;
     const sourceType = provenance?.sourceType ?? inferFallbackSourceType(finding.sourcePlane);
     const coverageStatus: CoverageStatus = provenance?.coverageStatus ?? "unknown";
-    const limitations = [...(Array.isArray(finding?.limitations) ? finding.limitations : [])];
+    const limitations = [...(Array.isArray(finding.limitations) ? finding.limitations : [])];
     if (!provenance) {
       limitations.push("Finding omitted provenance metadata; coverage recorded as unknown");
     }
-    return {
-      sourceId,
-      sourceType,
-      sourcePlane: finding.sourcePlane,
-      coverageStatus,
-      limitations,
-    };
-  });
-  return scoreSourceCoverage(inputs);
+    const existing = byCanonicalSource.get(sourceId);
+    if (!existing) {
+      byCanonicalSource.set(sourceId, {
+        sourceId,
+        sourceType,
+        sourcePlane: finding.sourcePlane,
+        coverageStatus,
+        limitations,
+      });
+    } else {
+      const mergedStatus =
+        COVERAGE_CONSERVATIVE_RANK[coverageStatus] < COVERAGE_CONSERVATIVE_RANK[existing.coverageStatus ?? "unknown"]
+          ? coverageStatus
+          : existing.coverageStatus;
+      existing.coverageStatus = mergedStatus;
+      existing.limitations = [...new Set([...(existing.limitations ?? []), ...limitations])];
+    }
+  }
+  return scoreSourceCoverage([...byCanonicalSource.values()]);
 }

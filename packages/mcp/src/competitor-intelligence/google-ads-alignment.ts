@@ -1,5 +1,6 @@
 import type { LandingPageStructureAnalysis } from "./landing-page-analysis.js";
 import { classifyCtaText, type CtaCategory } from "./messaging-analysis.js";
+import { stripTrackingParamsFromUrl } from "./change-detection.js";
 import { normalizePublicHttpUrl } from "./url-safety.js";
 
 export interface CustomerGoogleAdsCreativeInput {
@@ -70,7 +71,9 @@ export function analyzeGoogleAdsLandingAlignment(input: {
   }
 
   const normalizedFinalUrl = normalizePublicHttpUrl(ad.finalUrl).href;
-  const urlMatchesLandingPage = normalizedFinalUrl === input.customerLandingPage.normalizedUrl;
+  const canonicalFinalUrl = stripTrackingParamsFromUrl(normalizedFinalUrl);
+  const canonicalLandingUrl = stripTrackingParamsFromUrl(input.customerLandingPage.normalizedUrl);
+  const urlMatchesLandingPage = canonicalFinalUrl === canonicalLandingUrl;
 
   const adTokens = tokenize([...ad.headlines, ...(ad.descriptions ?? [])]);
   const pageTokens = tokenize([

@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { normalizePublicHttpUrl } from "./url-safety.js";
 import { parseStrictIsoTimestamp } from "./provenance-integrity.js";
+import { assertHtmlByteLimit } from "./change-detection.js";
 import { createFinding } from "./evidence.js";
 import type { EvidenceFinding } from "./types.js";
 
@@ -43,8 +44,25 @@ function uniqueMatches(html: string, regex: RegExp): string[] {
   return [...results].sort((a, b) => a.localeCompare(b));
 }
 
+function extractTrackingElementsMarkup(html: string): string {
+  const withoutComments = html.replace(/<!--[\s\S]*?-->/g, " ");
+  const snippets: string[] = [];
+  const blockTagRegex = /<(script|noscript)\b[^>]*>[\s\S]*?<\/\1>/gi;
+  let match: RegExpExecArray | null;
+  while ((match = blockTagRegex.exec(withoutComments)) !== null) {
+    snippets.push(match[0]);
+  }
+  const voidTagRegex = /<(iframe|link|img)\b[^>]*>/gi;
+  while ((match = voidTagRegex.exec(withoutComments)) !== null) {
+    snippets.push(match[0]);
+  }
+  return snippets.join("\n");
+}
+
 /**
  * Passively inspects public HTML markup for observable client-side tracking technology cues.
+ * Restricts matching to relevant HTML elements (<script>, <noscript>, <iframe>, <link>, <img>)
+ * after stripping HTML comments so ordinary prose and commented-out code do not trigger false positives.
  * Never claims access to competitor private GA4, GTM, Google Ads, or server-side tracking configurations.
  */
 export function observePublicTrackingTechnologies(input: {
@@ -64,15 +82,14 @@ export function observePublicTrackingTechnologies(input: {
   if (!parsedTime.ok) {
     throw new Error(`Invalid observedAt timestamp: ${parsedTime.reason}`);
   }
-  if (typeof input.html !== "string") {
-    throw new Error("HTML input must be a string");
-  }
+  assertHtmlByteLimit(input.html);
 
   const html = input.html;
+  const trackingMarkup = extractTrackingElementsMarkup(html);
   const detected: ObservedTrackingTechnology[] = [];
 
-  const gtmIds = uniqueMatches(html, /\bGTM-[A-Z0-9]{4,12}\b/g);
-  if (gtmIds.length > 0 || /googletagmanager\.com\/gtm\.js/i.test(html)) {
+  const gtmIds = uniqueMatches(trackingMarkup, /\bGTM-[A-Z0-9]{4,12}\b/g);
+  if (gtmIds.length > 0 || /googletagmanager\.com\/gtm\.js|googletagmanager\.com\/ns\.html/i.test(trackingMarkup)) {
     detected.push({
       vendor: "google_tag_manager",
       category: "tag_manager",
@@ -81,8 +98,8 @@ export function observePublicTrackingTechnologies(input: {
     });
   }
 
-  const ga4Ids = uniqueMatches(html, /\bG-[A-Z0-9]{6,14}\b/g);
-  if (ga4Ids.length > 0 || /googletagmanager\.com\/gtag\/js\?[^"']*id=G-/i.test(html)) {
+  const ga4Ids = uniqueMatches(trackingMarkup, /\bG-[A-Z0-9]{6,14}\b/g);
+  if (ga4Ids.length > 0 || /googletagmanager\.com\/gtag\/js\?[^"']*id=G-/i.test(trackingMarkup)) {
     detected.push({
       vendor: "google_analytics_4",
       category: "analytics",
@@ -91,8 +108,8 @@ export function observePublicTrackingTechnologies(input: {
     });
   }
 
-  const adsIds = uniqueMatches(html, /\bAW-[0-9]{7,12}\b/g);
-  if (adsIds.length > 0 || /googleadservices\.com\/pagead\/conversion/i.test(html)) {
+  const adsIds = uniqueMatches(trackingMarkup, /\bAW-[0-9]{7,12}\b/g);
+  if (adsIds.length > 0 || /googleadservices\.com\/pagead\/conversion/i.test(trackingMarkup)) {
     detected.push({
       vendor: "google_ads_tag",
       category: "advertising",
@@ -101,7 +118,7 @@ export function observePublicTrackingTechnologies(input: {
     });
   }
 
-  if (/gtag\s*\(\s*['"]consent['"]/i.test(html) || /\bad_user_data\b|\bad_personalization\b/i.test(html)) {
+  if (/gtag\s*\(\s*['"]consent['"]/i.test(trackingMarkup) || /\bad_user_data\b|\bad_personalization\b/i.test(trackingMarkup)) {
     detected.push({
       vendor: "google_consent_mode",
       category: "consent",
@@ -110,7 +127,7 @@ export function observePublicTrackingTechnologies(input: {
     });
   }
 
-  if (/connect\.facebook\.net\/[^"']*fbevents\.js|\bfbq\s*\(\s*['"]init['"]/i.test(html)) {
+  if (/connect\.facebook\.net\/[^"']*fbevents\.js|\bfbq\s*\(\s*['"]init['"]|facebook\.com\/tr\?/i.test(trackingMarkup)) {
     detected.push({
       vendor: "meta_pixel",
       category: "advertising",
@@ -119,7 +136,7 @@ export function observePublicTrackingTechnologies(input: {
     });
   }
 
-  if (/snap\.licdn\.com\/li\.lms-analytics|_linkedin_partner_id/i.test(html)) {
+  if (/snap\.licdn\.com\/li\.lms-analytics|_linkedin_partner_id/i.test(trackingMarkup)) {
     detected.push({
       vendor: "linkedin_insight",
       category: "advertising",
@@ -128,7 +145,7 @@ export function observePublicTrackingTechnologies(input: {
     });
   }
 
-  if (/js\.hs-scripts\.com\/|hs-script-loader/i.test(html)) {
+  if (/js\.hs-scripts\.com\/|hs-script-loader/i.test(trackingMarkup)) {
     detected.push({
       vendor: "hubspot",
       category: "marketing_automation",
@@ -137,7 +154,7 @@ export function observePublicTrackingTechnologies(input: {
     });
   }
 
-  if (/cdn\.segment\.com\/analytics\.js/i.test(html)) {
+  if (/cdn\.segment\.com\/analytics\.js/i.test(trackingMarkup)) {
     detected.push({
       vendor: "segment",
       category: "analytics",
@@ -146,7 +163,7 @@ export function observePublicTrackingTechnologies(input: {
     });
   }
 
-  if (/cdn\.cookielaw\.org|onetrust/i.test(html)) {
+  if (/cdn\.cookielaw\.org|optanon\.blob\.core\.windows\.net|otSDKStub\.js|\bOneTrust\b/i.test(trackingMarkup)) {
     detected.push({
       vendor: "onetrust_cmp",
       category: "consent",
@@ -155,7 +172,7 @@ export function observePublicTrackingTechnologies(input: {
     });
   }
 
-  if (/consent\.cookiebot\.com/i.test(html)) {
+  if (/consent\.cookiebot\.com/i.test(trackingMarkup)) {
     detected.push({
       vendor: "cookiebot_cmp",
       category: "consent",
@@ -206,7 +223,7 @@ export function trackingObservationToFinding(
       sourceRecordId: `pub-track:${report.snapshotId}:${report.rawHtmlSha256.slice(0, 16)}`,
       sourceType: "public_page",
       collectedAt: report.observedAt,
-      coverageStatus: "complete",
+      coverageStatus: "partial",
     },
     limitations: report.limitations,
   });

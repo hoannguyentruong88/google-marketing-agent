@@ -1,8 +1,8 @@
 import type { Confidence, EvidenceFinding } from "./types.js";
 import { assertEvidencePolicy } from "./evidence.js";
-import { validateEvidenceProvenance } from "./provenance-integrity.js";
+import { parseStrictIsoTimestamp, validateEvidenceProvenance } from "./provenance-integrity.js";
 import { calibrateEvidenceConfidence } from "./confidence-calibration.js";
-import { getCanonicalSourceIdentity } from "./cross-source-consistency.js";
+import { evaluateCrossSourceConsistency, getCanonicalSourceIdentity } from "./cross-source-consistency.js";
 
 export interface CompatibleComparisonPair {
   comparisonKey: string;
@@ -57,6 +57,10 @@ export function compareCustomerVsCompetitorCompatible(
 ): CustomerVsCompetitorComparisonReport {
   if (!Array.isArray(findings)) {
     throw new Error("Findings must be an array");
+  }
+  const parsedRefTime = parseStrictIsoTimestamp(referenceTime);
+  if (!parsedRefTime.ok) {
+    throw new Error(`Invalid referenceTime timestamp: ${parsedRefTime.reason}`);
   }
 
   const rejectedFindings: RejectedComparisonRecord[] = [];
@@ -139,7 +143,11 @@ export function compareCustomerVsCompetitorCompatible(
     const customerSources = new Set(bucket.customer.map(getCanonicalSourceIdentity));
     const competitorSources = new Set(bucket.competitor.map(getCanonicalSourceIdentity));
     const combined = [...bucket.customer, ...bucket.competitor];
-    const calibrated = calibrateEvidenceConfidence(combined, { referenceTime });
+    const consistency = evaluateCrossSourceConsistency(combined);
+    const calibrated = calibrateEvidenceConfidence(combined, {
+      referenceTime: parsedRefTime.iso,
+      hasCrossSourceConflict: consistency.overallStatus === "CONFLICTS_DETECTED",
+    });
 
     const sample = bucket.customer[0];
     const c = sample.comparison!;
@@ -164,7 +172,7 @@ export function compareCustomerVsCompetitorCompatible(
   rejectedFindings.sort((a, b) => a.findingId.localeCompare(b.findingId) || a.reason.localeCompare(b.reason));
 
   return {
-    referenceTime,
+    referenceTime: parsedRefTime.iso,
     compatibleComparisons,
     rejectedFindings,
     boundaryNotice: BOUNDARY_NOTICE,

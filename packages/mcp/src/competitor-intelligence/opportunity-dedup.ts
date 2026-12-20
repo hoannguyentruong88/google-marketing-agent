@@ -26,9 +26,35 @@ function normalizeTitle(title: string): string {
   return title.trim().toLowerCase().replace(/\s+/g, " ");
 }
 
+function extractOpportunityScopeSignature(
+  opp: Opportunity,
+  findingById: Map<string, EvidenceFinding>,
+): string {
+  const scopes = new Set<string>();
+  for (const id of opp.evidenceIds) {
+    const f = findingById.get(id);
+    if (!f) continue;
+    const category = f.category.trim().toLowerCase().replace(/\s+/g, " ");
+    const c = f.comparison;
+    const compKey = c
+      ? [
+          c.intent.trim().toLowerCase().replace(/\s+/g, " "),
+          c.market.trim().toLowerCase().replace(/\s+/g, " "),
+          c.device,
+          c.dateRange.start,
+          c.dateRange.end,
+          c.measurement.trim().toLowerCase().replace(/\s+/g, " "),
+        ].join("/")
+      : "no-comparison";
+    scopes.add(`${category}|${compKey}`);
+  }
+  return [...scopes].sort((a, b) => a.localeCompare(b)).join(";");
+}
+
 /**
- * Deduplicates overlapping opportunities that share the same normalized title OR identical canonical
- * supporting source-identity set, preserving conservative confidence and all supporting evidence IDs.
+ * Deduplicates overlapping opportunities that share identical canonical supporting source-identity
+ * sets AND identical category/comparison scope (or normalized title when unlinked), preserving
+ * conservative confidence and all supporting evidence IDs without collapsing distinct categories.
  */
 export function deduplicateOpportunities(
   opportunities: Opportunity[],
@@ -51,8 +77,9 @@ export function deduplicateOpportunities(
       }),
     )].sort((a, b) => a.localeCompare(b));
 
+    const scopeSignature = extractOpportunityScopeSignature(opp, findingById);
     const dedupKey = sourceIdentities.length > 0
-      ? `sources:${sourceIdentities.join("|")}`
+      ? `scope:${scopeSignature || normalizeTitle(opp.title)}::sources:${sourceIdentities.join("|")}`
       : `title:${normalizeTitle(opp.title)}`;
 
     const existing = buckets.get(dedupKey);

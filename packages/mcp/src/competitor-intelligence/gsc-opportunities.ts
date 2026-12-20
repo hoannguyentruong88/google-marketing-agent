@@ -62,6 +62,12 @@ export function analyzeGscVisibilityOpportunities(input: {
 
   const minImpressions = input.minImpressions ?? 100;
   const lowCtrThreshold = input.lowCtrThreshold ?? 0.025;
+  if (typeof minImpressions !== "number" || !Number.isFinite(minImpressions) || minImpressions < 0) {
+    throw new Error("minImpressions must be a finite non-negative number");
+  }
+  if (typeof lowCtrThreshold !== "number" || !Number.isFinite(lowCtrThreshold) || lowCtrThreshold < 0 || lowCtrThreshold > 1) {
+    throw new Error("lowCtrThreshold must be a finite number in [0, 1]");
+  }
 
   const customerPageByUrl = new Map((input.customerLandingPages ?? []).map(p => [p.normalizedUrl, p]));
   const compPages = input.publicCompetitorPages ?? [];
@@ -71,11 +77,13 @@ export function analyzeGscVisibilityOpportunities(input: {
   const opportunities: GscVisibilityOpportunity[] = [];
   for (const row of input.customerRows) {
     if (
+      !row || typeof row !== "object" ||
       typeof row.query !== "string" || !row.query.trim() ||
-      typeof row.impressions !== "number" || row.impressions < 0 ||
-      typeof row.clicks !== "number" || row.clicks < 0 ||
-      typeof row.ctr !== "number" || row.ctr < 0 || row.ctr > 1 ||
-      typeof row.position !== "number" || row.position < 1
+      typeof row.impressions !== "number" || !Number.isFinite(row.impressions) || row.impressions < 0 ||
+      typeof row.clicks !== "number" || !Number.isFinite(row.clicks) || row.clicks < 0 ||
+      row.clicks > row.impressions ||
+      typeof row.ctr !== "number" || !Number.isFinite(row.ctr) || row.ctr < 0 || row.ctr > 1 ||
+      typeof row.position !== "number" || !Number.isFinite(row.position) || row.position < 1
     ) {
       throw new Error(`Invalid customer GSC row for query "${row?.query ?? ""}"`);
     }
