@@ -9,7 +9,7 @@ describe("V1.19 public collector network policy", () => {
   it("allows only public IPv4 DNS answers and fails closed on private or IPv6", () => {
     expect(validateResolvedPublicAddresses(["8.8.8.8"])).toMatchObject({ status: "ALLOW" });
     expect(validateResolvedPublicAddresses(["8.8.8.8", "127.0.0.1"])).toMatchObject({ status: "BLOCK" });
-    expect(validateResolvedPublicAddresses(["2001:4860:4860::8888"])).toMatchObject({ status: "BLOCK" });
+    expect(validateResolvedPublicAddresses(["2001:4860:4860::8888"])).toMatchObject({ status: "BLOCK" });\n    expect(validateResolvedPublicAddresses(["192.0.0.8"])).toMatchObject({ status: "BLOCK" });\n    expect(validateResolvedPublicAddresses(["192.88.99.1"])).toMatchObject({ status: "BLOCK" });
     expect(validateResolvedPublicAddresses([])).toMatchObject({ status: "BLOCK" });
   });
 
