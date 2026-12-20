@@ -31,6 +31,14 @@ const findingSchema = z.object({
     measurementDefinition: z.string().trim().min(1).max(200).optional(),
   }).optional(),
   limitations: z.array(z.string()).default([]),
+}).superRefine((finding, context) => {
+  if (finding.provenance && !finding.observedAt) {
+    context.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["observedAt"],
+      message: "observedAt is required when provenance is supplied; do not substitute the processing time for the evidence observation time",
+    });
+  }
 });
 const findingsSchema = z.array(findingSchema).max(500);
 
@@ -110,11 +118,16 @@ export function registerCompetitorIntelligenceTools(tool: Tool) {
   tool("competitor_compare", "Build a conservative opportunity matrix from explicitly supplied evidence findings. Customer and competitor source planes remain separate.", {
     findings: findingsSchema,
   }, async (args) => {
-    const findings = (args.findings as EvidenceFinding[]).map((finding) => ({
-      ...finding,
-      observedAt: finding.observedAt ?? new Date().toISOString(),
-      limitations: finding.limitations ?? [],
-    }));
+    const findings = (args.findings as EvidenceFinding[]).map((finding) => {
+      if (finding.provenance && !finding.observedAt) {
+        throw new Error(`Evidence ${finding.id} observedAt is required when provenance is supplied`);
+      }
+      return {
+        ...finding,
+        observedAt: finding.observedAt ?? new Date().toISOString(),
+        limitations: finding.limitations ?? [],
+      };
+    });
     validateFindings(findings);
     return text(JSON.stringify({ findings: findings.length, opportunities: buildOpportunityMatrix(findings) }, null, 2));
   }, { noAccount: true });
@@ -125,11 +138,16 @@ export function registerCompetitorIntelligenceTools(tool: Tool) {
     warnings: z.array(z.string()).default([]),
     format: z.enum(["markdown","csv"]).default("markdown"),
   }, async (args) => {
-    const findings = (args.findings as EvidenceFinding[]).map((finding) => ({
-      ...finding,
-      observedAt: finding.observedAt ?? new Date().toISOString(),
-      limitations: finding.limitations ?? [],
-    }));
+    const findings = (args.findings as EvidenceFinding[]).map((finding) => {
+      if (finding.provenance && !finding.observedAt) {
+        throw new Error(`Evidence ${finding.id} observedAt is required when provenance is supplied`);
+      }
+      return {
+        ...finding,
+        observedAt: finding.observedAt ?? new Date().toISOString(),
+        limitations: finding.limitations ?? [],
+      };
+    });
     validateFindings(findings);
     const run: ResearchRun = {
       id: `ci-${Date.now()}`, createdAt: new Date().toISOString(),

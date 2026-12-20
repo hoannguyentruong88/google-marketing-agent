@@ -250,4 +250,18 @@ describe("V1.4 source coverage and evidence integrity", () => {
     });
     expect(result.content[0].text).toContain('"findings": 1');
   });
+  it("requires an explicit observation timestamp when provenance is supplied", async () => {
+    const { observedAt: _observedAt, ...withoutObservedAt } = base;
+    const result = await server.tools.competitor_compare.handler({
+      findings: [{ ...withoutObservedAt, provenance }],
+    });
+    expect(result.content[0].text).toContain("observedAt is required when provenance is supplied");
+  });
+  it("continues to default observation time for findings without provenance", async () => {
+    const { observedAt: _observedAt, ...withoutObservedAt } = base;
+    const result = await server.tools.competitor_compare.handler({
+      findings: [{ ...withoutObservedAt, provenance: undefined, limitations: [] }],
+    });
+    expect(result.content[0].text).toContain('"findings": 1');
+  });
 });
