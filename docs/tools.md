@@ -1,5 +1,7 @@
 # Tools reference
 
+Competitor Intelligence adds 3 read-only, no-account tools: `competitor_research` (scope validation only; no fetch), `competitor_compare` (evidence-labelled opportunity matrix), and `competitor_report` (Markdown/CSV from supplied evidence). These tools do not access competitor Google accounts.
+
 63 tools across Google Ads, GA4, Search Console and Tag Manager (37 while every profile has writes off; the write tools, including `ads_rollback`, register only when a profile has `writes: true`). `gtm_builtin_variables` and `ga4_custom_dimensions` are always available: they list on any profile, and their enable/create/archive actions need writes. Every tool except setup_doctor, guide, accounts_list and use_account takes an optional `account` (profile
 alias; see [profiles.md](profiles.md)). Date-range tools default to the last 30 days. Money is in the account
 currency (micros conversion is done for you).
