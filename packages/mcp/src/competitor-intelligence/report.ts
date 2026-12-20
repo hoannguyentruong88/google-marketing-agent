@@ -21,6 +21,13 @@ export function renderMarkdownReport(run: ResearchRun, opportunities: Opportunit
     lines.push("| " + markdownText(f.id) + " | " + markdownText(f.category) + " | " + markdownText(f.scope) + " | " + markdownText(f.evidenceClass) + " | " + markdownText(f.sourceName) + " | " + markdownText(f.observedAt) + " | " + markdownText(f.confidence) + " |");
     lines.push("  - Claim: " + markdownText(f.claim));
     if (f.sourceUrl) lines.push("  - Source URL: " + markdownText(f.sourceUrl));
+    if (f.provenance) {
+      lines.push("  - Provenance: " + markdownText(f.provenance.sourceRecordId) + " (" + markdownText(f.provenance.sourceType) + ")");
+      lines.push("  - Collection: " + markdownText(f.provenance.collectedAt) + "; coverage: " + markdownText(f.provenance.coverageStatus));
+      if (f.provenance.measurementDefinition) lines.push("  - Measurement definition: " + markdownText(f.provenance.measurementDefinition));
+    } else {
+      lines.push("  - Provenance: Not supplied");
+    }
     if (f.limitations.length) lines.push("  - Limitations: " + f.limitations.map(markdownText).join("; "));
   }
   lines.push("", "## Opportunity matrix", "");
@@ -35,7 +42,7 @@ export function renderMarkdownReport(run: ResearchRun, opportunities: Opportunit
   return lines.join("\n");
 }
 export function findingsToCsv(findings: EvidenceFinding[]): string {
-  const header = ["id","category","scope","sourcePlane","evidenceClass","claim","sourceName","sourceUrl","observedAt","confidence","limitations"];
-  return [header,...findings.map(f=>[f.id,f.category,f.scope,f.sourcePlane,f.evidenceClass,f.claim,f.sourceName,f.sourceUrl??"",f.observedAt,f.confidence,f.limitations.join("; ")])]
+  const header = ["id","category","scope","sourcePlane","evidenceClass","claim","sourceName","sourceUrl","observedAt","confidence","provenanceRecordId","provenanceSourceType","collectedAt","coverageStatus","measurementDefinition","limitations"];
+  return [header,...findings.map(f=>[f.id,f.category,f.scope,f.sourcePlane,f.evidenceClass,f.claim,f.sourceName,f.sourceUrl??"",f.observedAt,f.confidence,f.provenance?.sourceRecordId??"",f.provenance?.sourceType??"",f.provenance?.collectedAt??"",f.provenance?.coverageStatus??"",f.provenance?.measurementDefinition??"",f.limitations.join("; ")])]
     .map(row=>row.map(csvCell).join(",")).join("\n");
 }

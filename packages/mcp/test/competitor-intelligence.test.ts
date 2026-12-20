@@ -173,3 +173,37 @@ describe("V1.1 evidence policy hardening", () => {
     expect(() => normalizePublicHttpUrl(url)).toThrow();
   });
 });
+
+
+describe("V1.3 evidence provenance validation", () => {
+  const server = fakeServer();
+  registerAll(server as any, new AccountStore({ config: { accounts: {} }, credentials: { clientId: "i", clientSecret: "s", refreshToken: "r" } }));
+  const base = {
+    id: "provenance-1", category: "measurement", claim: "Customer GSC clicks",
+    comparison: { intent: "brand", market: "US", device: "all", dateRange: { start: "2026-12-01", end: "2026-12-20" }, measurement: "GSC clicks" },
+    sourcePlane: "CUSTOMER_GOOGLE_ACCOUNT", evidenceClass: "VERIFIED", sourceName: "Google Search Console",
+    scope: "customer", confidence: "high", limitations: [],
+  };
+  const provenance = {
+    sourceRecordId: "gsc-export-2026-12", sourceType: "gsc", collectedAt: "2026-12-20T08:00:00.000Z",
+    coverageStatus: "partial", measurementDefinition: "GSC clicks",
+  };
+  it("accepts structured provenance with matching measurement definition", async () => {
+    const result = await server.tools.competitor_compare.handler({ findings: [{ ...base, provenance }] });
+    expect(result.content[0].text).toContain('"findings": 1');
+  });
+  it("rejects provenance whose measurement definition conflicts with comparison dimensions", async () => {
+    const result = await server.tools.competitor_compare.handler({
+      findings: [{ ...base, provenance: { ...provenance, measurementDefinition: "GA4 sessions" } }],
+    });
+    expect(result.content[0].text).toContain("measurementDefinition does not match comparison.measurement");
+  });
+  it("exports collection coverage and source record identifiers", () => {
+    const finding = { ...base, observedAt: "2026-12-20T08:00:00.000Z", provenance, limitations: [] } as unknown as EvidenceFinding;
+    const csv = findingsToCsv([finding]);
+    expect(csv).toContain("gsc-export-2026-12");
+    expect(csv).toContain("partial");
+    const run: ResearchRun = { id: "p-run", createdAt: "2026-12-20T08:00:00.000Z", competitors: [], findings: [finding], warnings: [], unavailableSources: [] };
+    expect(renderMarkdownReport(run)).toContain("Measurement definition: GSC clicks");
+  });
+});

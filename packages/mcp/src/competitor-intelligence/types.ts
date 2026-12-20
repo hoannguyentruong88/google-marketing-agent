@@ -5,9 +5,16 @@ export interface ComparisonDimensions {
   intent: string; market: string; device: "desktop" | "mobile" | "tablet" | "all";
   dateRange: { start: string; end: string }; measurement: string;
 }
+export interface EvidenceProvenance {
+  sourceRecordId: string;
+  sourceType: "google_ads" | "ga4" | "gsc" | "gtm" | "public_page" | "third_party" | "user_supplied";
+  collectedAt: string;
+  coverageStatus: "complete" | "partial" | "unknown";
+  measurementDefinition?: string;
+}
 export interface EvidenceFinding<T = unknown> {
   id: string; category: string; claim: string; comparison?: ComparisonDimensions; value?: T; sourcePlane: SourcePlane;
-  evidenceClass: EvidenceClass; sourceName: string; sourceUrl?: string; observedAt: string;
+  evidenceClass: EvidenceClass; sourceName: string; sourceUrl?: string; observedAt: string; provenance?: EvidenceProvenance;
   scope: "competitor" | "customer" | "market"; confidence: Confidence; limitations: string[];
 }
 export interface CompetitorInput { domain: string; label?: string; landingPages?: string[] }
