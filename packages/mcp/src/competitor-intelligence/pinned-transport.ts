@@ -106,6 +106,9 @@ export function validatePinnedTransportResponse(
        response.declaredContentLength > plan.maxResponseBytes)) {
     return { status: "REJECT", reason: "Declared response length is invalid or exceeds the configured byte limit" };
   }
+  if (response.declaredContentLength !== undefined && response.declaredContentLength !== response.bodyBytes) {
+    return { status: "REJECT", reason: "Observed body size does not match declared Content-Length" };
+  }
   const metadata = validatePublicResponseMetadata({
     statusCode: response.statusCode,
     elapsedMs: response.elapsedMs,
