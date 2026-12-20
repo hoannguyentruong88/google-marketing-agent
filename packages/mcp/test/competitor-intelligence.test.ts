@@ -6,7 +6,7 @@ import { fakeServer } from "./fakes.js";
 import {
   assertNoUnsupportedCompetitorKpiClaim, buildOpportunityMatrix, createFinding,
   findingsToCsv, normalizePublicHttpUrl, renderMarkdownReport, computeEvidenceRecordSha256, computeEvidenceSetSha256, verifyEvidenceRecordSha256, verifyEvidenceSetSha256, createSignedEvidenceManifest, verifySignedEvidenceManifest,
-  type EvidenceFinding, type ResearchRun,
+  type EvidenceFinding, type ResearchRun, verifySignedEvidenceManifestWithRegistry,
 } from "../src/competitor-intelligence/index.js";
 
 describe("competitor evidence boundaries", () => {
@@ -419,5 +419,54 @@ describe("V1.9 Ed25519 signed evidence manifest", () => {
   });
   it("rejects an empty signing key ID", () => {
     expect(() => createSignedEvidenceManifest([finding], " ", privateKeyPem)).toThrow("keyId");
+  });
+});
+
+describe("V1.10 trusted Ed25519 key registry", () => {
+  const finding: EvidenceFinding = {
+    id: "registry-1", category: "landing-page", claim: "Public page observed",
+    sourcePlane: "PUBLIC_COMPETITOR", evidenceClass: "PUBLIC_OBSERVATION",
+    sourceName: "Public page", observedAt: "2026-12-20T00:00:00.000Z",
+    scope: "competitor", confidence: "medium", limitations: [],
+  };
+  const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+  const privateKeyPem = privateKey.export({ type: "pkcs8", format: "pem" }).toString();
+  const publicKeyPem = publicKey.export({ type: "spki", format: "pem" }).toString();
+  const manifest = createSignedEvidenceManifest([finding], "registry-key-1", privateKeyPem);
+  const key = {
+    keyId: "registry-key-1", algorithm: "Ed25519" as const, publicKeyPem,
+    status: "ACTIVE" as const, validFrom: "2026-01-01T00:00:00.000Z",
+    validUntil: "2027-01-01T00:00:00.000Z",
+  };
+
+  it("verifies only after resolving the manifest key from the trusted registry", () => {
+    expect(verifySignedEvidenceManifestWithRegistry([finding], manifest, [key], "2026-12-20T00:00:00.000Z"))
+      .toMatchObject({ status: "VERIFIED", keyId: key.keyId });
+  });
+  it("rejects unknown and duplicate key IDs", () => {
+    expect(verifySignedEvidenceManifestWithRegistry([finding], manifest, [], "2026-12-20T00:00:00.000Z"))
+      .toMatchObject({ status: "KEY_NOT_FOUND" });
+    expect(verifySignedEvidenceManifestWithRegistry([finding], manifest, [key, key], "2026-12-20T00:00:00.000Z"))
+      .toMatchObject({ status: "DUPLICATE_KEY_ID" });
+  });
+  it("rejects revoked, not-yet-valid, and expired keys", () => {
+    expect(verifySignedEvidenceManifestWithRegistry([finding], manifest, [{ ...key, status: "REVOKED", revokedAt: "2026-12-19T00:00:00.000Z" }], "2026-12-20T00:00:00.000Z"))
+      .toMatchObject({ status: "KEY_REVOKED" });
+    expect(verifySignedEvidenceManifestWithRegistry([finding], manifest, [key], "2025-12-20T00:00:00.000Z"))
+      .toMatchObject({ status: "KEY_NOT_YET_VALID" });
+    expect(verifySignedEvidenceManifestWithRegistry([finding], manifest, [key], "2027-01-01T00:00:00.000Z"))
+      .toMatchObject({ status: "KEY_EXPIRED" });
+  });
+  it("rejects malformed validity metadata and non-Ed25519 public keys", () => {
+    expect(verifySignedEvidenceManifestWithRegistry([finding], manifest, [{ ...key, validUntil: "invalid" }], "2026-12-20T00:00:00.000Z"))
+      .toMatchObject({ status: "INVALID_INPUT" });
+    const rsa = generateKeyPairSync("rsa", { modulusLength: 2048 });
+    const rsaPem = rsa.publicKey.export({ type: "spki", format: "pem" }).toString();
+    expect(verifySignedEvidenceManifestWithRegistry([finding], manifest, [{ ...key, publicKeyPem: rsaPem }], "2026-12-20T00:00:00.000Z"))
+      .toMatchObject({ status: "INVALID_INPUT" });
+  });
+  it("rejects invalid verification time", () => {
+    expect(verifySignedEvidenceManifestWithRegistry([finding], manifest, [key], "not-a-time"))
+      .toMatchObject({ status: "INVALID_INPUT" });
   });
 });
