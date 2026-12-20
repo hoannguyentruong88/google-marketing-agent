@@ -9,7 +9,7 @@ import { listTopics } from "../src/core/guide.js";
 import { fakeServer } from "./fakes.js";
 
 const DIR = join(dirname(fileURLToPath(import.meta.url)), "../../../skills");
-const EXPECTED = ["ads-audit", "campaign-architect", "consent-audit", "demand-gen-launch", "event-audit", "gtm-build", "monthly-report", "performance-insights", "pre-launch-check", "search-launch", "setup", "tracking-audit", "tracking-plan", "weekly-check", "competitor-intelligence"];
+const EXPECTED = ["ads-audit", "campaign-architect", "competitor-intelligence", "consent-audit", "demand-gen-launch", "event-audit", "gtm-build", "monthly-report", "performance-insights", "pre-launch-check", "search-launch", "setup", "tracking-audit", "tracking-plan", "weekly-check"];
 const TOOL_LIKE = /^(get|ads|ga4|gsc|gtm|run|setup|accounts|account|use|changes|competitor)_[a-z0-9_]+$|^guide$/;
 
 const s = fakeServer();
