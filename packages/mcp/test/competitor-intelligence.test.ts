@@ -544,3 +544,38 @@ describe("V1.28 canonical source URL identity", () => {
     ]);
   });
 });
+
+
+describe("V1.29 conservative confidence across duplicate sources", () => {
+  const publicFinding: EvidenceFinding = {
+    id: "confidence-public-high", category: "landing-page",
+    comparison: { intent: "demo", market: "US", device: "all", dateRange: { start: "2026-12-01", end: "2026-12-20" }, measurement: "page presence" },
+    claim: "Demo page observed", sourcePlane: "PUBLIC_COMPETITOR",
+    evidenceClass: "PUBLIC_OBSERVATION", sourceName: "Competitor website",
+    sourceUrl: "https://competitor.example/demo", observedAt: "2026-12-20T08:00:00.000Z",
+    scope: "competitor", confidence: "high", limitations: ["Snapshot"],
+  };
+  const customerFinding: EvidenceFinding = {
+    id: "confidence-customer", category: "landing-page",
+    comparison: { ...publicFinding.comparison! },
+    claim: "Customer page presence", sourcePlane: "CUSTOMER_GOOGLE_ACCOUNT",
+    evidenceClass: "VERIFIED", sourceName: "Customer GSC", observedAt: "2026-12-20T08:00:00.000Z",
+    scope: "customer", confidence: "high", limitations: [],
+  };
+
+  it("uses the weakest confidence among duplicate source records regardless of input order", () => {
+    const lowerConfidenceDuplicate = {
+      ...publicFinding, id: "confidence-public-low", confidence: "low" as const,
+      claim: "Same page with lower confidence",
+    };
+    const forward = buildOpportunityMatrix([publicFinding, lowerConfidenceDuplicate, customerFinding])[0];
+    const reverse = buildOpportunityMatrix([lowerConfidenceDuplicate, publicFinding, customerFinding])[0];
+
+    expect(forward.confidence).toBe("low");
+    expect(reverse.confidence).toBe("low");
+    expect(forward.evidenceIds).toContain("confidence-public-low");
+    expect(reverse.evidenceIds).toContain("confidence-public-low");
+    expect(forward.evidenceIds).toHaveLength(2);
+    expect(reverse.evidenceIds).toHaveLength(2);
+  });
+});
