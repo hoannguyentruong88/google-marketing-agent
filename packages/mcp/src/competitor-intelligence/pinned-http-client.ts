@@ -95,7 +95,11 @@ export function fetchPinnedPublicPage(plan: PinnedPublicRequestPlan): Promise<Pi
           remoteAddress?: string;
           authorized?: boolean;
         };
-        const response: PinnedTransportResponse = {
+        if (declaredContentLength !== undefined && declaredContentLength !== bodyBytes) {
+          finish({ status: "REJECTED", reason: "Observed body size does not match declared Content-Length" });
+          return;
+        }
+      const response: PinnedTransportResponse = {
           requestedUrl: plan.url,
           responseUrl: plan.url,
           connectedAddress: socket.remoteAddress ?? "",
