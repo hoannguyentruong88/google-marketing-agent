@@ -13,7 +13,7 @@ const competitorSchema = z.object({
   landingPages: z.array(z.string().url()).max(10).optional(),
 });
 const findingSchema = z.object({
-  id: z.string().min(1), category: z.string().min(1), claim: z.string().min(1),
+  id: z.string().min(1), category: z.string().min(1), claim: z.string().min(1), comparisonKey: z.string().trim().min(1).max(160).optional(),
   sourcePlane: z.enum(["PUBLIC_COMPETITOR","CUSTOMER_GOOGLE_ACCOUNT","THIRD_PARTY_PROVIDER","USER_SUPPLIED"]),
   evidenceClass: z.enum(["VERIFIED","PUBLIC_OBSERVATION","THIRD_PARTY_ESTIMATE","INFERENCE","UNKNOWN"]),
   sourceName: z.string().min(1), sourceUrl: z.string().url().optional(), observedAt: z.string().datetime().optional(),
