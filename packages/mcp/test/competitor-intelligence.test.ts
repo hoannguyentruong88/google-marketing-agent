@@ -470,3 +470,37 @@ describe("V1.10 trusted Ed25519 key registry", () => {
       .toMatchObject({ status: "INVALID_INPUT" });
   });
 });
+
+
+describe("V1.27 duplicate-source evidence suppression", () => {
+  const competitor: EvidenceFinding = {
+    id: "public-source-1", category: "landing-page",
+    comparison: { intent: "demo", market: "US", device: "all", dateRange: { start: "2026-12-01", end: "2026-12-20" }, measurement: "page presence" },
+    claim: "Demo page observed", sourcePlane: "PUBLIC_COMPETITOR",
+    evidenceClass: "PUBLIC_OBSERVATION", sourceName: "Competitor website",
+    sourceUrl: "https://competitor.example/demo", observedAt: "2026-12-20T08:00:00.000Z",
+    scope: "competitor", confidence: "low", limitations: ["Public page snapshot"],
+  };
+  const customer: EvidenceFinding = {
+    id: "customer-source-1", category: "landing-page",
+    comparison: { intent: "demo", market: "US", device: "all", dateRange: { start: "2026-12-01", end: "2026-12-20" }, measurement: "page presence" },
+    claim: "Customer page presence", sourcePlane: "CUSTOMER_GOOGLE_ACCOUNT",
+    evidenceClass: "VERIFIED", sourceName: "Customer GSC", observedAt: "2026-12-20T08:00:00.000Z",
+    scope: "customer", confidence: "medium", limitations: [],
+  };
+  it("does not count repeated records from the same public URL twice", () => {
+    const repeated = { ...competitor, id: "public-source-duplicate", claim: "Same page re-recorded" };
+    const [opportunity] = buildOpportunityMatrix([competitor, repeated, customer]);
+    expect(opportunity.evidenceIds).toEqual(["public-source-1", "customer-source-1"]);
+  });
+  it("uses provenance source record identity to suppress repeated exports", () => {
+    const withProvenance = { ...customer, provenance: {
+      sourceRecordId: "export-2026-12", sourceType: "gsc" as const,
+      collectedAt: "2026-12-20T08:00:00.000Z", coverageStatus: "complete" as const,
+      measurementDefinition: "page presence",
+    } };
+    const repeated = { ...withProvenance, id: "customer-source-duplicate", claim: "Same export repeated" };
+    const [opportunity] = buildOpportunityMatrix([competitor, withProvenance, repeated]);
+    expect(opportunity.evidenceIds).toEqual(["public-source-1", "customer-source-1"]);
+  });
+});
