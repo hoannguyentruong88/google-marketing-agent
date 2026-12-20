@@ -1,4 +1,5 @@
 import type { EvidenceFinding, Opportunity, ResearchRun } from "./types.js";
+import { computeEvidenceRecordSha256 } from "./integrity.js";
 const markdownText = (value: unknown) => String(value ?? "")
   .replace(/[\r\n]+/g, " ")
   .replace(/([\\\x60*_{}\[\]()#+.!|<>])/g, "\\$1");
@@ -14,11 +15,11 @@ export function renderMarkdownReport(run: ResearchRun, opportunities: Opportunit
     "- Created: " + markdownText(run.createdAt),
     "- Competitors: " + (run.competitors.map(x => markdownText(x.domain)).join(", ") || "None"),
     "", "## Evidence register", "",
-    "| ID | Category | Scope | Evidence | Source | Observed at | Confidence |",
-    "|---|---|---|---|---|---|---|"
+    "| ID | Category | Scope | Evidence | Source | Observed at | Confidence | Record SHA-256 |",
+    "|---|---|---|---|---|---|---|---|"
   ];
   for (const f of run.findings) {
-    lines.push("| " + markdownText(f.id) + " | " + markdownText(f.category) + " | " + markdownText(f.scope) + " | " + markdownText(f.evidenceClass) + " | " + markdownText(f.sourceName) + " | " + markdownText(f.observedAt) + " | " + markdownText(f.confidence) + " |");
+    lines.push("| " + markdownText(f.id) + " | " + markdownText(f.category) + " | " + markdownText(f.scope) + " | " + markdownText(f.evidenceClass) + " | " + markdownText(f.sourceName) + " | " + markdownText(f.observedAt) + " | " + markdownText(f.confidence) + " | " + computeEvidenceRecordSha256(f) + " |");
     lines.push("  - Claim: " + markdownText(f.claim));
     if (f.sourceUrl) lines.push("  - Source URL: " + markdownText(f.sourceUrl));
     if (f.provenance) {
@@ -38,11 +39,11 @@ export function renderMarkdownReport(run: ResearchRun, opportunities: Opportunit
   lines.push("## Warnings and unavailable sources", "");
   for (const w of run.warnings) lines.push("- " + markdownText(w));
   for (const u of run.unavailableSources) lines.push("- " + markdownText(u.source) + ": " + markdownText(u.reason));
-  lines.push("", "## Limitations", "", "This release does not crawl competitor websites or query an Ads Transparency Center API. Public signals do not reveal competitor spend, budget, CPA, ROAS, revenue, conversion rate or internal bidding strategy. Missing evidence is not proof of absence.");
+  lines.push("", "## Limitations", "", "Record SHA-256 values are deterministic checksums of the exported evidence records. They can detect changes to a record but do not authenticate the source or prove that a claim is true. This release does not crawl competitor websites or query an Ads Transparency Center API. Public signals do not reveal competitor spend, budget, CPA, ROAS, revenue, conversion rate or internal bidding strategy. Missing evidence is not proof of absence.");
   return lines.join("\n");
 }
 export function findingsToCsv(findings: EvidenceFinding[]): string {
-  const header = ["id","category","scope","sourcePlane","evidenceClass","claim","sourceName","sourceUrl","observedAt","confidence","provenanceRecordId","provenanceSourceType","collectedAt","coverageStatus","measurementDefinition","limitations"];
-  return [header,...findings.map(f=>[f.id,f.category,f.scope,f.sourcePlane,f.evidenceClass,f.claim,f.sourceName,f.sourceUrl??"",f.observedAt,f.confidence,f.provenance?.sourceRecordId??"",f.provenance?.sourceType??"",f.provenance?.collectedAt??"",f.provenance?.coverageStatus??"",f.provenance?.measurementDefinition??"",f.limitations.join("; ")])]
+  const header = ["id","category","scope","sourcePlane","evidenceClass","claim","sourceName","sourceUrl","observedAt","confidence","provenanceRecordId","provenanceSourceType","collectedAt","coverageStatus","measurementDefinition","recordSha256","limitations"];
+  return [header,...findings.map(f=>[f.id,f.category,f.scope,f.sourcePlane,f.evidenceClass,f.claim,f.sourceName,f.sourceUrl??"",f.observedAt,f.confidence,f.provenance?.sourceRecordId??"",f.provenance?.sourceType??"",f.provenance?.collectedAt??"",f.provenance?.coverageStatus??"",f.provenance?.measurementDefinition??"",computeEvidenceRecordSha256(f),f.limitations.join("; ")])]
     .map(row=>row.map(csvCell).join(",")).join("\n");
 }
