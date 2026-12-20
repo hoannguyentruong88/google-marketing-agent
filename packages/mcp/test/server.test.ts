@@ -7,13 +7,13 @@ const credentials = { clientId: "id", clientSecret: "s", refreshToken: "r" };
 const storeWith = (writes: boolean) =>
   new AccountStore({ config: { accounts: { a: { customerId: "1", currency: "USD", timezone: "UTC", writes } } }, credentials, makeCustomer: () => fakeCustomer() });
 
-const NO_ACCOUNT = ["setup_doctor", "guide", "accounts_list", "use_account"];
+const NO_ACCOUNT = ["setup_doctor", "guide", "accounts_list", "use_account", "competitor_research", "competitor_compare", "competitor_report"];
 
 describe("registerAll", () => {
   it("registers only read tools (incl. changes_list) when every profile is read-only", () => {
     const s = fakeServer();
     registerAll(s, storeWith(false));
-    expect(Object.keys(s.tools)).toHaveLength(37);
+    expect(Object.keys(s.tools)).toHaveLength(40);
     expect(s.tools.changes_list).toBeDefined();
     expect(s.tools.ads_set_status).toBeUndefined();
     expect(s.tools.ads_rollback).toBeUndefined();
@@ -24,7 +24,7 @@ describe("registerAll", () => {
   it("registers all tools when a profile is writable", () => {
     const s = fakeServer();
     registerAll(s, storeWith(true));
-    expect(Object.keys(s.tools)).toHaveLength(63);
+    expect(Object.keys(s.tools)).toHaveLength(66);
     expect(s.tools.ads_rollback).toBeDefined();
   });
 
