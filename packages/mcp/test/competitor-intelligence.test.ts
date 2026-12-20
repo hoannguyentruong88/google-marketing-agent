@@ -1,0 +1,44 @@
+import { describe, expect, it } from "vitest";
+import {
+  assertNoUnsupportedCompetitorKpiClaim, buildOpportunityMatrix, createFinding,
+  findingsToCsv, normalizePublicHttpUrl, renderMarkdownReport,
+  type EvidenceFinding, type ResearchRun,
+} from "../src/competitor-intelligence/index.js";
+
+describe("competitor evidence boundaries", () => {
+  it("rejects customer data labelled as competitor evidence", () => {
+    expect(() => createFinding({ id:"x", category:"ads", claim:"auction row", sourcePlane:"CUSTOMER_GOOGLE_ACCOUNT", evidenceClass:"VERIFIED", sourceName:"Google Ads", scope:"competitor", confidence:"high" })).toThrow();
+  });
+  it("requires third-party provider provenance for estimates", () => {
+    expect(() => createFinding({ id:"x", category:"keyword", claim:"estimated volume", sourcePlane:"PUBLIC_COMPETITOR", evidenceClass:"THIRD_PARTY_ESTIMATE", sourceName:"provider", scope:"market", confidence:"low" })).toThrow();
+  });
+  it("does not assert hidden competitor performance metrics", () => {
+    expect(() => assertNoUnsupportedCompetitorKpiClaim("Competitor ROAS is 8x")).toThrow();
+    expect(() => assertNoUnsupportedCompetitorKpiClaim("GTM ID string found in HTML")).not.toThrow();
+  });
+});
+
+describe("public URL guard", () => {
+  it("normalizes public URL and removes fragment", () => {
+    expect(normalizePublicHttpUrl("https://example.com/a#b").href).toBe("https://example.com/a");
+  });
+  it.each(["file:///etc/passwd","http://localhost/","http://127.0.0.1/","http://10.0.0.1/","http://192.168.1.1/","http://169.254.169.254/","http://user:pass@example.com/","http://example.com:8080/"])("rejects unsafe URL %s", url => {
+    expect(() => normalizePublicHttpUrl(url)).toThrow();
+  });
+});
+
+describe("opportunity matrix and reports", () => {
+  const findings: EvidenceFinding[] = [
+    { id:"p1", category:"landing-page", claim:"Dedicated demo page observed", sourcePlane:"PUBLIC_COMPETITOR", evidenceClass:"PUBLIC_OBSERVATION", sourceName:"Page", sourceUrl:"https://competitor.example/demo", observedAt:"2026-12-20T00:00:00.000Z", scope:"competitor", confidence:"high", limitations:[] },
+    { id:"c1", category:"landing-page", claim:"Customer GSC impressions for related query", sourcePlane:"CUSTOMER_GOOGLE_ACCOUNT", evidenceClass:"VERIFIED", sourceName:"Search Console", observedAt:"2026-12-20T00:00:00.000Z", scope:"customer", confidence:"high", limitations:["API rows may be limited"] },
+  ];
+  it("creates opportunity only when both source scopes exist", () => {
+    expect(buildOpportunityMatrix(findings)).toHaveLength(1);
+    expect(buildOpportunityMatrix([findings[0]])).toHaveLength(0);
+  });
+  it("exports provenance in Markdown and CSV", () => {
+    const run: ResearchRun = { id:"run-1", createdAt:"2026-12-20T00:00:00.000Z", competitors:[{domain:"competitor.example"}], findings, warnings:["Coverage not guaranteed"], unavailableSources:[{source:"Crawler",reason:"Not implemented"}] };
+    expect(renderMarkdownReport(run, buildOpportunityMatrix(findings))).toContain("PUBLIC_OBSERVATION");
+    expect(findingsToCsv(findings)).toContain("CUSTOMER_GOOGLE_ACCOUNT");
+  });
+});
