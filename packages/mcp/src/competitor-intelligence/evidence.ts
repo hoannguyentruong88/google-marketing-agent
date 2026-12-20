@@ -13,5 +13,5 @@ export function createFinding<T>(input: {
   return { ...input, observedAt: (input.observedAt ?? new Date()).toISOString(), limitations: input.limitations ?? [] };
 }
 export function assertNoUnsupportedCompetitorKpiClaim(claim: string): void {
-  if (/\\b(spend|budget|cpa|roas|revenue|conversion rate|bid strategy)\\b/i.test(claim)) throw new Error("Do not assert competitor financial/performance KPIs from public signals; use UNKNOWN or a clearly labelled third-party estimate with source evidence.");
+  if (/\b(spend|budget|cpa|roas|revenue|conversion rate|bid strategy)\b/i.test(claim)) throw new Error("Do not assert competitor financial/performance KPIs from public signals; use UNKNOWN or a clearly labelled third-party estimate with source evidence.");
 }
