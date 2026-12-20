@@ -54,9 +54,18 @@ export function fetchPinnedPublicPage(plan: PinnedPublicRequestPlan): Promise<Pi
       agent: false,
       ...(plan.protocol === "https:" ? { servername: plan.tlsServername ?? plan.hostname } : {}),
       // Ignore the resolver's hostname lookup and return the validated address.
-      lookup: ((_hostname: string, _options: unknown,
-        callback: (error: NodeJS.ErrnoException | null, address: string, family: number) => void) => {
-        callback(null, plan.connectAddress, 4);
+      lookup: ((_hostname: string, options: number | { family?: number; hints?: number; all?: boolean },
+        callback: ((error: NodeJS.ErrnoException | null, address: string, family: number) => void) |
+          ((error: NodeJS.ErrnoException | null, addresses: Array<{ address: string; family: number }>) => void)) => {
+        if (typeof options === "object" && options.all) {
+          (callback as (error: NodeJS.ErrnoException | null, addresses: Array<{ address: string; family: number }>) => void)(
+            null, [{ address: plan.connectAddress, family: 4 }],
+          );
+        } else {
+          (callback as (error: NodeJS.ErrnoException | null, address: string, family: number) => void)(
+            null, plan.connectAddress, 4,
+          );
+        }
       }) as never,
     }, (incoming) => {
       const chunks: Buffer[] = [];
