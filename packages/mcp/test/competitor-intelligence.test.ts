@@ -4,7 +4,7 @@ import { registerAll } from "../src/server.js";
 import { fakeServer } from "./fakes.js";
 import {
   assertNoUnsupportedCompetitorKpiClaim, buildOpportunityMatrix, createFinding,
-  findingsToCsv, normalizePublicHttpUrl, renderMarkdownReport, computeEvidenceRecordSha256, computeEvidenceSetSha256,
+  findingsToCsv, normalizePublicHttpUrl, renderMarkdownReport, computeEvidenceRecordSha256, computeEvidenceSetSha256, verifyEvidenceRecordSha256, verifyEvidenceSetSha256,
   type EvidenceFinding, type ResearchRun,
 } from "../src/competitor-intelligence/index.js";
 
@@ -338,5 +338,39 @@ describe("V1.7 evidence set integrity", () => {
   });
   it("defines a stable checksum for an empty evidence set", () => {
     expect(computeEvidenceSetSha256([])).toMatch(/^[a-f0-9]{64}$/);
+  });
+});
+
+
+describe("V1.8 evidence checksum verification", () => {
+  const one: EvidenceFinding = {
+    id: "verify-1", category: "landing-page", claim: "Observed page",
+    sourcePlane: "PUBLIC_COMPETITOR", evidenceClass: "PUBLIC_OBSERVATION",
+    sourceName: "Public page", observedAt: "2026-12-20T00:00:00.000Z",
+    scope: "competitor", confidence: "medium", limitations: [],
+  };
+  const two: EvidenceFinding = { ...one, id: "verify-2", claim: "Second observation" };
+
+  it("returns MATCH for an unchanged evidence record and accepts uppercase hex", () => {
+    const digest = computeEvidenceRecordSha256(one);
+    expect(verifyEvidenceRecordSha256(one, digest.toUpperCase())).toMatchObject({ status: "MATCH", actualDigest: digest });
+  });
+  it("returns MISMATCH when the record differs from the trusted digest", () => {
+    const digest = computeEvidenceRecordSha256(one);
+    expect(verifyEvidenceRecordSha256({ ...one, claim: "Changed" }, digest)).toMatchObject({ status: "MISMATCH" });
+  });
+  it("returns INVALID_INPUT for malformed expected digests", () => {
+    expect(verifyEvidenceRecordSha256(one, "not-a-digest")).toMatchObject({ status: "INVALID_INPUT" });
+  });
+  it("returns INVALID_INPUT for records that cannot be canonicalized", () => {
+    expect(verifyEvidenceRecordSha256({ ...one, value: 1n }, "a".repeat(64))).toMatchObject({ status: "INVALID_INPUT" });
+  });
+  it("verifies the complete ordered evidence set", () => {
+    const digest = computeEvidenceSetSha256([one, two]);
+    expect(verifyEvidenceSetSha256([one, two], digest)).toMatchObject({ status: "MATCH", actualDigest: digest });
+    expect(verifyEvidenceSetSha256([two, one], digest)).toMatchObject({ status: "MISMATCH" });
+  });
+  it("returns INVALID_INPUT for malformed evidence-set digests", () => {
+    expect(verifyEvidenceSetSha256([one], "xyz")).toMatchObject({ status: "INVALID_INPUT" });
   });
 });
