@@ -61,6 +61,12 @@ describe("opportunity matrix and reports", () => {
     expect(renderMarkdownReport(run, buildOpportunityMatrix(findings))).toContain("PUBLIC_OBSERVATION");
     expect(findingsToCsv(findings)).toContain("CUSTOMER_GOOGLE_ACCOUNT");
   });
+  it("neutralizes spreadsheet formula prefixes in untrusted CSV fields", () => {
+    const malicious = [{ ...findings[0], claim: "=HYPERLINK(\"https://attacker.example\",\"click\")" }];
+    const csv = findingsToCsv(malicious);
+    expect(csv).toContain("'=HYPERLINK");
+    expect(csv).not.toContain(',"=HYPERLINK');
+  });
 });
 
 describe("MCP report input guardrails", () => {
