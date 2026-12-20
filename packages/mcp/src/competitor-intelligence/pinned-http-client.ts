@@ -1,0 +1,127 @@
+import * as http from "node:http";
+import * as https from "node:https";
+import { performance } from "node:perf_hooks";
+import {
+  validatePinnedTransportResponse,
+  type PinnedPublicRequestPlan,
+  type PinnedTransportResponse,
+} from "./pinned-transport.js";
+
+export type PinnedFetchResult =
+  | { status: "FETCHED"; response: PinnedTransportResponse; body: Buffer }
+  | { status: "REJECTED"; reason: string };
+
+/**
+ * Performs one bounded request using the already validated DNS address.
+ * Redirects are returned as ordinary HTTP responses and are never followed.
+ * TLS still verifies the URL hostname; only socket address resolution is pinned.
+ */
+export function fetchPinnedPublicPage(plan: PinnedPublicRequestPlan): Promise<PinnedFetchResult> {
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (result: PinnedFetchResult) => {
+      if (settled) return;
+      settled = true;
+      resolve(result);
+    };
+
+    let url: URL;
+    try {
+      url = new URL(plan.url);
+      if (url.hostname !== plan.hostname || url.protocol !== plan.protocol ||
+          Number(url.port || (url.protocol === "https:" ? 443 : 80)) !== plan.port ||
+          !plan.connectAddress || !Number.isSafeInteger(plan.timeoutMs) || plan.timeoutMs <= 0 ||
+          !Number.isSafeInteger(plan.maxResponseBytes) || plan.maxResponseBytes <= 0) {
+        finish({ status: "REJECTED", reason: "Request plan is inconsistent or invalid" });
+        return;
+      }
+    } catch {
+      finish({ status: "REJECTED", reason: "Request plan URL is invalid" });
+      return;
+    }
+
+    const started = performance.now();
+    const transport = plan.protocol === "https:" ? https : http;
+    const request = transport.request({
+      protocol: plan.protocol,
+      hostname: plan.hostname,
+      port: plan.port,
+      method: "GET",
+      path: url.pathname + url.search,
+      headers: { Host: plan.hostHeader, Accept: "text/html, application/json, text/plain" },
+      agent: false,
+      ...(plan.protocol === "https:" ? { servername: plan.tlsServername ?? plan.hostname } : {}),
+      // Ignore the resolver's hostname lookup and return the validated address.
+      lookup: ((_hostname: string, _options: unknown,
+        callback: (error: NodeJS.ErrnoException | null, address: string, family: number) => void) => {
+        callback(null, plan.connectAddress, 4);
+      }) as never,
+    }, (incoming) => {
+      const chunks: Buffer[] = [];
+      let bodyBytes = 0;
+      const rawLength = incoming.headers["content-length"];
+      let declaredContentLength: number | undefined;
+      if (rawLength !== undefined) {
+        if (Array.isArray(rawLength) || !/^\\d+$/.test(rawLength)) {
+          request.destroy();
+          finish({ status: "REJECTED", reason: "Declared Content-Length is malformed" });
+          return;
+        }
+        declaredContentLength = Number(rawLength);
+        if (!Number.isSafeInteger(declaredContentLength) || declaredContentLength > plan.maxResponseBytes) {
+          request.destroy();
+          finish({ status: "REJECTED", reason: "Declared Content-Length exceeds the configured byte limit" });
+          return;
+        }
+      }
+      incoming.on("data", (chunk: Buffer | string) => {
+        const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+        bodyBytes += buffer.length;
+        if (bodyBytes > plan.maxResponseBytes) {
+          request.destroy(new Error("Response body exceeds the configured byte limit"));
+          finish({ status: "REJECTED", reason: "Response body exceeds the configured byte limit" });
+          return;
+        }
+        chunks.push(buffer);
+      });
+      incoming.on("error", (error) => finish({
+        status: "REJECTED",
+        reason: error.message || "Response stream failed",
+      }));
+      incoming.on("end", () => {
+        const socket = incoming.socket as typeof incoming.socket & {
+          remoteAddress?: string;
+          authorized?: boolean;
+        };
+        const response: PinnedTransportResponse = {
+          requestedUrl: plan.url,
+          responseUrl: plan.url,
+          connectedAddress: socket.remoteAddress ?? "",
+          statusCode: incoming.statusCode ?? 0,
+          elapsedMs: performance.now() - started,
+          bodyBytes,
+          ...(declaredContentLength === undefined ? {} : { declaredContentLength }),
+          ...(typeof incoming.headers["content-type"] === "string"
+            ? { contentType: incoming.headers["content-type"] } : {}),
+          ...(plan.protocol === "https:" ? { tlsAuthorized: socket.authorized === true } : {}),
+          redirectCount: 0,
+        };
+        const validation = validatePinnedTransportResponse(plan, response);
+        if (validation.status !== "ACCEPT") {
+          finish({ status: "REJECTED", reason: validation.reason });
+          return;
+        }
+        finish({ status: "FETCHED", response, body: Buffer.concat(chunks, bodyBytes) });
+      });
+    });
+
+    request.setTimeout(plan.timeoutMs, () => {
+      request.destroy(new Error("Request timed out"));
+    });
+    request.on("error", (error) => finish({
+      status: "REJECTED",
+      reason: error.message || "Pinned request failed",
+    }));
+    request.end();
+  });
+}
