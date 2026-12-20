@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, createPrivateKey, createPublicKey, sign, verify as verifySignature } from "node:crypto";
 import type { EvidenceFinding } from "./types.js";
 
 // Canonical JSON follows JSON's treatment of undefined object fields and array slots,
@@ -80,5 +80,98 @@ export function verifyEvidenceSetSha256(
       : { status: "MISMATCH", actualDigest };
   } catch (error) {
     return { status: "INVALID_INPUT", reason: error instanceof Error ? error.message : "Evidence set is invalid" };
+  }
+}
+
+
+export interface SignedEvidenceManifest {
+  version: "competitor-evidence-manifest-v1";
+  algorithm: "Ed25519";
+  keyId: string;
+  evidenceCount: number;
+  evidenceSetSha256: string;
+  signature: string;
+}
+
+export type SignedManifestVerification =
+  | { status: "VERIFIED"; keyId: string; evidenceSetSha256: string; evidenceCount: number }
+  | { status: "INVALID_INPUT"; reason: string }
+  | { status: "SIGNATURE_MISMATCH"; keyId: string };
+
+function manifestPayload(manifest: Omit<SignedEvidenceManifest, "signature">): string {
+  return [
+    manifest.version,
+    manifest.algorithm,
+    manifest.keyId,
+    String(manifest.evidenceCount),
+    manifest.evidenceSetSha256,
+  ].join("\\n");
+}
+
+/**
+ * Signs the evidence-set digest with an Ed25519 private key.
+ * Keep the private key outside evidence records and reports.
+ */
+export function createSignedEvidenceManifest(
+  findings: EvidenceFinding[],
+  keyId: string,
+  privateKeyPem: string,
+): SignedEvidenceManifest {
+  if (typeof keyId !== "string" || keyId.trim().length === 0) {
+    throw new TypeError("keyId must be a non-empty string");
+  }
+  if (typeof privateKeyPem !== "string" || privateKeyPem.trim().length === 0) {
+    throw new TypeError("A PEM-encoded Ed25519 private key is required");
+  }
+  const evidenceSetSha256 = computeEvidenceSetSha256(findings);
+  const unsigned: Omit<SignedEvidenceManifest, "signature"> = {
+    version: "competitor-evidence-manifest-v1",
+    algorithm: "Ed25519",
+    keyId,
+    evidenceCount: findings.length,
+    evidenceSetSha256,
+  };
+  const signature = sign(null, Buffer.from(manifestPayload(unsigned), "utf8"), createPrivateKey(privateKeyPem)).toString("base64");
+  return { ...unsigned, signature };
+}
+
+/**
+ * Verifies a manifest using a trusted public key supplied by the caller.
+ * The expected key ID must come from the caller's trusted key registry, not the manifest itself.
+ */
+export function verifySignedEvidenceManifest(
+  findings: EvidenceFinding[],
+  manifest: SignedEvidenceManifest,
+  expectedKeyId: string,
+  publicKeyPem: string,
+): SignedManifestVerification {
+  if (!manifest || manifest.version !== "competitor-evidence-manifest-v1" ||
+      manifest.algorithm !== "Ed25519" || typeof manifest.keyId !== "string" ||
+      !Number.isSafeInteger(manifest.evidenceCount) || manifest.evidenceCount < 0 ||
+      !isSha256Digest(manifest.evidenceSetSha256) || typeof manifest.signature !== "string" ||
+      typeof expectedKeyId !== "string" || expectedKeyId.length === 0 ||
+      typeof publicKeyPem !== "string" || publicKeyPem.length === 0) {
+    return { status: "INVALID_INPUT", reason: "Manifest or trusted verification key input is invalid" };
+  }
+  if (manifest.keyId !== expectedKeyId) {
+    return { status: "INVALID_INPUT", reason: "Manifest keyId does not match the caller's trusted key ID" };
+  }
+  try {
+    const actualDigest = computeEvidenceSetSha256(findings);
+    if (manifest.evidenceCount !== findings.length || manifest.evidenceSetSha256 !== actualDigest) {
+      return { status: "SIGNATURE_MISMATCH", keyId: manifest.keyId };
+    }
+    const { signature: _signature, ...unsigned } = manifest;
+    const valid = verifySignature(
+      null,
+      Buffer.from(manifestPayload(unsigned), "utf8"),
+      createPublicKey(publicKeyPem),
+      Buffer.from(manifest.signature, "base64"),
+    );
+    return valid
+      ? { status: "VERIFIED", keyId: manifest.keyId, evidenceSetSha256: actualDigest, evidenceCount: findings.length }
+      : { status: "SIGNATURE_MISMATCH", keyId: manifest.keyId };
+  } catch {
+    return { status: "INVALID_INPUT", reason: "Unable to verify manifest with the supplied public key" };
   }
 }
