@@ -29,3 +29,8 @@ export * from "./messaging-analysis.js";
 export * from "./tracking-observation.js";
 export * from "./intent-content-comparison.js";
 export * from "./opportunity-prioritization.js";
+export * from "./google-ads-alignment.js";
+export * from "./ga4-measurement-gaps.js";
+export * from "./gtm-observations.js";
+export * from "./gsc-opportunities.js";
+export * from "./compatible-comparison.js";
