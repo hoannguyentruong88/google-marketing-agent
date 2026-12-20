@@ -119,3 +119,35 @@ describe("MCP report input guardrails", () => {
     }] })).resolves.toMatchObject({ content: [{ text: expect.stringContaining("must use competitor scope") }] });
   });
 });
+
+
+describe("V1.1 evidence policy hardening", () => {
+  it("rejects unsupported KPI claims on public competitor evidence in MCP validation", async () => {
+    const server = fakeServer();
+    registerAll(server as any, new AccountStore({ config: { accounts: {} }, credentials: { clientId: "i", clientSecret: "s", refreshToken: "r" } }));
+    await expect(server.tools.competitor_compare.handler({ findings: [{
+      id: "public-roas", category: "ads", claim: "Estimated competitor ROAS is 5x",
+      sourcePlane: "PUBLIC_COMPETITOR", evidenceClass: "PUBLIC_OBSERVATION", sourceName: "Public page",
+      scope: "competitor", confidence: "low", limitations: [],
+    }] })).resolves.toMatchObject({ content: [{ text: expect.stringContaining("cannot substantiate competitor financial or performance KPIs") }] });
+  });
+
+  it("allows a third-party KPI estimate only with provider provenance", async () => {
+    const finding = createFinding({
+      id: "provider-cpa", category: "ads", claim: "Estimated CPA is 42",
+      sourcePlane: "THIRD_PARTY_PROVIDER", evidenceClass: "THIRD_PARTY_ESTIMATE",
+      sourceName: "Provider estimate", scope: "market", confidence: "low",
+    });
+    expect(finding.evidenceClass).toBe("THIRD_PARTY_ESTIMATE");
+  });
+
+  it.each([
+    "http://192.0.0.2/",
+    "http://198.18.0.1/",
+    "http://198.51.100.10/",
+    "http://203.0.113.10/",
+    "http://[::ffff:127.0.0.1]/",
+  ])("rejects additional reserved or mapped IP URL %s", (url) => {
+    expect(() => normalizePublicHttpUrl(url)).toThrow();
+  });
+});
