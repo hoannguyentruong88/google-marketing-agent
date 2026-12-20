@@ -34,3 +34,8 @@ export * from "./ga4-measurement-gaps.js";
 export * from "./gtm-observations.js";
 export * from "./gsc-opportunities.js";
 export * from "./compatible-comparison.js";
+export * from "./evidence-graph.js";
+export * from "./historical-snapshots.js";
+export * from "./change-significance.js";
+export * from "./opportunity-dedup.js";
+export * from "./recommendations.js";
