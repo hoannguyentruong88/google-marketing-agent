@@ -70,7 +70,9 @@ function selectConservativeSourceRepresentatives(findings: EvidenceFinding[]): E
       representatives.set(sourceEvidenceKey, finding);
     }
   }
-  return [...representatives.values()];
+  return [...representatives.entries()]
+    .sort(([left], [right]) => left.localeCompare(right))
+    .map(([, finding]) => finding);
 }
 
 export function buildOpportunityMatrix(findings: EvidenceFinding[]): Opportunity[] {
@@ -87,7 +89,8 @@ export function buildOpportunityMatrix(findings: EvidenceFinding[]): Opportunity
     const customerEvidence = items.filter((item) => item.scope === "customer");
     if (!competitorEvidence.length || !customerEvidence.length) continue;
 
-    const supportingEvidence = [...competitorEvidence, ...customerEvidence];
+    const supportingEvidence = [...competitorEvidence, ...customerEvidence]
+      .sort((left, right) => left.id.localeCompare(right.id));
     const category = supportingEvidence[0].category;
     const comparison = supportingEvidence[0].comparison!;
     opportunities.push({
@@ -99,5 +102,5 @@ export function buildOpportunityMatrix(findings: EvidenceFinding[]): Opportunity
       confidence: conservativeConfidence(supportingEvidence),
     });
   }
-  return opportunities;
+  return opportunities.sort((left, right) => left.title.localeCompare(right.title));
 }
