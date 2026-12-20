@@ -7,3 +7,4 @@ export * from "./integrity.js";
 export * from "./key-registry.js";
 export * from "./key-lifecycle.js";
 export * from "./key-lifecycle-integrity.js";
+export * from "./key-lifecycle-registry.js";
