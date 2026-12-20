@@ -653,3 +653,38 @@ describe("V1.31 comparison date-range validation", () => {
     expect(buildOpportunityMatrix([invalid, customerFinding])).toHaveLength(0);
   });
 });
+
+
+describe("V1.32 deterministic opportunity ordering", () => {
+  const base: EvidenceFinding = {
+    id: "order-public-a", category: "landing-page",
+    comparison: { intent: "demo", market: "US", device: "all", dateRange: { start: "2026-12-01", end: "2026-12-20" }, measurement: "page presence" },
+    claim: "Public demo page", sourcePlane: "PUBLIC_COMPETITOR",
+    evidenceClass: "PUBLIC_OBSERVATION", sourceName: "Competitor page",
+    sourceUrl: "https://competitor.example/demo", observedAt: "2026-12-20T08:00:00.000Z",
+    scope: "competitor", confidence: "low", limitations: [],
+  };
+  const customer: EvidenceFinding = {
+    ...base, id: "order-customer-a", claim: "Customer demo page",
+    sourcePlane: "CUSTOMER_GOOGLE_ACCOUNT", evidenceClass: "VERIFIED",
+    sourceName: "Customer GSC", sourceUrl: undefined, scope: "customer",
+    confidence: "medium",
+  };
+  const secondCompetitor = {
+    ...base, id: "order-public-b", category: "tracking",
+    comparison: { ...base.comparison!, intent: "purchase" },
+    sourceUrl: "https://competitor.example/checkout",
+  };
+  const secondCustomer = {
+    ...customer, id: "order-customer-b", category: "tracking",
+    comparison: { ...customer.comparison!, intent: "purchase" },
+  };
+
+  it("returns the same opportunity and evidence ordering for reversed inputs", () => {
+    const forward = buildOpportunityMatrix([base, customer, secondCompetitor, secondCustomer]);
+    const reverse = buildOpportunityMatrix([secondCustomer, secondCompetitor, customer, base]);
+    expect(reverse).toEqual(forward);
+    expect(forward.map((item) => item.title)).toEqual([...forward.map((item) => item.title)].sort());
+    expect(forward[0].evidenceIds).toEqual(["order-customer-a", "order-public-a"]);
+  });
+});
