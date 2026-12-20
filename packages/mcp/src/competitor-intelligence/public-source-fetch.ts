@@ -8,14 +8,14 @@ import {
   type PublicSourceObservation,
 } from "./source-collection.js";
 import { validateResolvedPublicAddresses } from "./network-policy.js";
-import { createPinnedPublicRequestPlan } from "./pinned-transport.js";
+import { createPinnedPublicRequestPlan, type PinnedPublicRequestPlan } from "./pinned-transport.js";
 import { fetchPinnedPublicPage, type PinnedFetchResult } from "./pinned-http-client.js";
 
 export interface PublicDnsResolver {
   resolve(hostname: string): Promise<string[]>;
 }
 export interface PublicPageFetcher {
-  fetch(plan: ReturnType<typeof createPinnedPublicRequestPlan> extends { status: "READY"; plan: infer P } ? P : never): Promise<PinnedFetchResult>;
+  fetch(plan: PinnedPublicRequestPlan): Promise<PinnedFetchResult>;
 }
 export interface PublicCollectionDependencies {
   resolver?: PublicDnsResolver;
