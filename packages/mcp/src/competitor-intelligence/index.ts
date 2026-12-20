@@ -16,3 +16,4 @@ export * from "./source-collection.js";
 export * from "./network-policy.js";
 export * from "./pinned-transport.js";
 export * from "./pinned-http-client.js";
+export * from "./public-source-fetch.js";
