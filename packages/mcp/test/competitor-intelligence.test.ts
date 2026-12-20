@@ -290,4 +290,18 @@ describe("V1.6 deterministic evidence record integrity", () => {
     expect(renderMarkdownReport(run)).toContain(digest);
     expect(findingsToCsv([finding])).toContain(digest);
   });
+  it("canonicalizes undefined array slots like JSON null values", () => {
+    const withUndefined = { ...finding, value: [undefined] };
+    const withNull = { ...finding, value: [null] };
+    expect(computeEvidenceRecordSha256(withUndefined)).toBe(computeEvidenceRecordSha256(withNull));
+  });
+  it("rejects non-JSON values instead of producing ambiguous checksums", () => {
+    expect(() => computeEvidenceRecordSha256({ ...finding, value: 1n })).toThrow("JSON-compatible");
+  });
+  it("rejects circular evidence values", () => {
+    const circular: { self?: unknown } = {};
+    circular.self = circular;
+    expect(() => computeEvidenceRecordSha256({ ...finding, value: circular })).toThrow("circular references");
+  });
+
 });
