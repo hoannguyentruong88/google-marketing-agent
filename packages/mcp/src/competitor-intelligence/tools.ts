@@ -100,7 +100,11 @@ export function registerCompetitorIntelligenceTools(tool: Tool) {
     warnings: z.array(z.string()).default([]),
     format: z.enum(["markdown","csv"]).default("markdown"),
   }, async (args) => {
-    const findings = args.findings as EvidenceFinding[];
+    const findings = (args.findings as EvidenceFinding[]).map((finding) => ({
+      ...finding,
+      observedAt: finding.observedAt ?? new Date().toISOString(),
+      limitations: finding.limitations ?? [],
+    }));
     validateFindings(findings);
     const run: ResearchRun = {
       id: `ci-${Date.now()}`, createdAt: new Date().toISOString(),
