@@ -18,6 +18,9 @@ describe("competitor evidence boundaries", () => {
   it("requires third-party provider provenance for estimates", () => {
     expect(() => createFinding({ id:"x", category:"keyword", claim:"estimated volume", sourcePlane:"PUBLIC_COMPETITOR", evidenceClass:"THIRD_PARTY_ESTIMATE", sourceName:"provider", scope:"market", confidence:"low" })).toThrow();
   });
+  it("rejects private source URLs in the exported finding helper", () => {
+    expect(() => createFinding({ id:"x", category:"tracking", claim:"local endpoint", sourcePlane:"USER_SUPPLIED", evidenceClass:"UNKNOWN", sourceName:"user", sourceUrl:"http://127.0.0.1/admin", scope:"market", confidence:"low" })).toThrow();
+  });
   it("does not assert hidden competitor performance metrics", () => {
     expect(() => assertNoUnsupportedCompetitorKpiClaim("Competitor ROAS is 8x")).toThrow();
     expect(() => assertNoUnsupportedCompetitorKpiClaim("GTM ID string found in HTML")).not.toThrow();
