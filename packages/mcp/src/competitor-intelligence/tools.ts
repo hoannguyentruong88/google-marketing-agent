@@ -58,10 +58,28 @@ function validateFindings(findings: EvidenceFinding[]): void {
     ids.add(finding.id);
     assertEvidencePolicy(finding);
     if (finding.comparison) validateComparisonDimensions(finding.comparison);
-    if (finding.provenance?.measurementDefinition && finding.comparison &&
-        finding.provenance.measurementDefinition.trim().toLowerCase().replace(/\\s+/g, " ") !==
-        finding.comparison.measurement.trim().toLowerCase().replace(/\\s+/g, " ")) {
-      throw new Error(`Evidence ${finding.id} measurementDefinition does not match comparison.measurement`);
+    if (finding.provenance) {
+      const { sourceType, collectedAt, coverageStatus } = finding.provenance;
+      const expectedSourceTypes: Record<string, string[]> = {
+        PUBLIC_COMPETITOR: ["public_page"],
+        CUSTOMER_GOOGLE_ACCOUNT: ["google_ads", "ga4", "gsc", "gtm"],
+        THIRD_PARTY_PROVIDER: ["third_party"],
+        USER_SUPPLIED: ["user_supplied"],
+      };
+      if (!expectedSourceTypes[finding.sourcePlane].includes(sourceType)) {
+        throw new Error(`Evidence ${finding.id} provenance sourceType conflicts with sourcePlane`);
+      }
+      if (Date.parse(collectedAt) < Date.parse(finding.observedAt)) {
+        throw new Error(`Evidence ${finding.id} collectedAt cannot be earlier than observedAt`);
+      }
+      if (coverageStatus !== "complete" && finding.limitations.length === 0) {
+        throw new Error(`Evidence ${finding.id} must document limitations when coverage is ${coverageStatus}`);
+      }
+      if (finding.provenance.measurementDefinition && finding.comparison &&
+          finding.provenance.measurementDefinition.trim().toLowerCase().replace(/\s+/g, " ") !==
+          finding.comparison.measurement.trim().toLowerCase().replace(/\s+/g, " ")) {
+        throw new Error(`Evidence ${finding.id} measurementDefinition does not match comparison.measurement`);
+      }
     }
     if (finding.sourceUrl) normalizePublicHttpUrl(finding.sourceUrl);
   }

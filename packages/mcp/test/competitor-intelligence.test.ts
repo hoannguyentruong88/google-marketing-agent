@@ -182,7 +182,7 @@ describe("V1.3 evidence provenance validation", () => {
     id: "provenance-1", category: "measurement", claim: "Customer GSC clicks",
     comparison: { intent: "brand", market: "US", device: "all", dateRange: { start: "2026-12-01", end: "2026-12-20" }, measurement: "GSC clicks" },
     sourcePlane: "CUSTOMER_GOOGLE_ACCOUNT", evidenceClass: "VERIFIED", sourceName: "Google Search Console",
-    scope: "customer", confidence: "high", limitations: [],
+    scope: "customer", confidence: "high", observedAt: "2026-12-20T08:00:00.000Z", limitations: ["Partial coverage: export is not guaranteed complete"],
   };
   const provenance = {
     sourceRecordId: "gsc-export-2026-12", sourceType: "gsc", collectedAt: "2026-12-20T08:00:00.000Z",
@@ -205,5 +205,49 @@ describe("V1.3 evidence provenance validation", () => {
     expect(csv).toContain("partial");
     const run: ResearchRun = { id: "p-run", createdAt: "2026-12-20T08:00:00.000Z", competitors: [], findings: [finding], warnings: [], unavailableSources: [] };
     expect(renderMarkdownReport(run)).toContain("Measurement definition: GSC clicks");
+  });
+});
+
+
+describe("V1.4 source coverage and evidence integrity", () => {
+  const server = fakeServer();
+  registerAll(server as any, new AccountStore({ config: { accounts: {} }, credentials: { clientId: "i", clientSecret: "s", refreshToken: "r" } }));
+  const base = {
+    id: "integrity-1", category: "measurement", claim: "Customer GSC clicks",
+    sourcePlane: "CUSTOMER_GOOGLE_ACCOUNT", evidenceClass: "VERIFIED", sourceName: "Google Search Console",
+    scope: "customer", confidence: "high", observedAt: "2026-12-20T08:00:00.000Z",
+    limitations: ["Partial export; coverage not guaranteed"],
+  };
+  const provenance = {
+    sourceRecordId: "gsc-export-2026-12", sourceType: "gsc", collectedAt: "2026-12-20T08:00:00.000Z",
+    coverageStatus: "partial", measurementDefinition: "GSC clicks",
+  };
+  it("accepts provenance whose source type matches the source plane", async () => {
+    const result = await server.tools.competitor_compare.handler({ findings: [{ ...base, provenance }] });
+    expect(result.content[0].text).toContain('"findings": 1');
+  });
+  it("rejects a source type that conflicts with the declared source plane", async () => {
+    const result = await server.tools.competitor_compare.handler({
+      findings: [{ ...base, provenance: { ...provenance, sourceType: "public_page" } }],
+    });
+    expect(result.content[0].text).toContain("sourceType conflicts with sourcePlane");
+  });
+  it("rejects collection timestamps earlier than observation timestamps", async () => {
+    const result = await server.tools.competitor_compare.handler({
+      findings: [{ ...base, provenance: { ...provenance, collectedAt: "2026-12-19T08:00:00.000Z" } }],
+    });
+    expect(result.content[0].text).toContain("collectedAt cannot be earlier than observedAt");
+  });
+  it("requires a limitation note for partial or unknown source coverage", async () => {
+    const result = await server.tools.competitor_compare.handler({
+      findings: [{ ...base, limitations: [], provenance: { ...provenance, coverageStatus: "unknown" } }],
+    });
+    expect(result.content[0].text).toContain("must document limitations");
+  });
+  it("allows complete coverage without a limitation note but does not independently certify completeness", async () => {
+    const result = await server.tools.competitor_compare.handler({
+      findings: [{ ...base, limitations: [], provenance: { ...provenance, coverageStatus: "complete" } }],
+    });
+    expect(result.content[0].text).toContain('"findings": 1');
   });
 });
