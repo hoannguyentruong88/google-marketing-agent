@@ -98,3 +98,34 @@ export function summarizePublicSourceCollection(
   if (collected === 0) return { requestId, status: blocked === observations.length ? "REJECTED" : "UNAVAILABLE", observations, warnings };
   return { requestId, status: unavailable === 0 ? "COMPLETE" : "PARTIAL", observations, warnings };
 }
+
+export function createPublicPageFinding(input: {
+  id: string;
+  category: string;
+  claim: string;
+  sourceName: string;
+  observation: PublicSourceObservation;
+  confidence?: "high" | "medium" | "low";
+  limitations?: string[];
+}): import("./types.js").EvidenceFinding {
+  if (!input || !input.observation || input.observation.status !== "collected") {
+    throw new Error("Only successfully collected public observations can become evidence findings");
+  }
+  if (!/^[a-f0-9]{64}$/.test(input.observation.contentSha256 ?? "")) {
+    throw new Error("A SHA-256 content digest is required for public page evidence");
+  }
+  const { createFinding } = requireEvidenceFactory();
+  return createFinding({
+    id: input.id,
+    category: input.category,
+    claim: input.claim,
+    sourcePlane: "PUBLIC_COMPETITOR",
+    evidenceClass: "PUBLIC_OBSERVATION",
+    sourceName: input.sourceName,
+    sourceUrl: input.observation.url,
+    observedAt: new Date(input.observation.collectedAt),
+    scope: "competitor",
+    confidence: input.confidence ?? "low",
+    limitations: input.limitations ?? ["Public page observation does not reveal private competitor advertising or analytics metrics"],
+  });
+}
