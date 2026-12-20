@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased — Competitor Intelligence V1.0
+
+- Added read-only scope validation, evidence comparison and Markdown/CSV reporting MCP tools.
+- Added `competitor-intelligence` Agent Skill. Automated public crawling, Ads Transparency Center API integration and provider-backed keyword data remain out of scope/not implemented.
+
 ## 0.3.0 — 2026-10-15
 
 Measurement: plan, build, publish and verify tracking in Tag Manager, GA4 and Google Ads. Guide:
