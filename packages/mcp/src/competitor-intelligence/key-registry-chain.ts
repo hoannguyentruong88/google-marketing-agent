@@ -30,13 +30,13 @@ function payload(snapshot: Omit<ChainedKeyRegistrySnapshot, "signature">): strin
     snapshot.previousSnapshotSha256 ?? "GENESIS",
     snapshot.registrySha256,
     snapshot.signerKeyId,
-  ].join("\\n");
+  ].join("\n");
 }
 
 export function computeChainedSnapshotSha256(snapshot: ChainedKeyRegistrySnapshot): string {
   const { signature: _signature, ...unsigned } = snapshot;
   return createHash("sha256")
-    .update("competitor-key-registry-chain-envelope-v1\\n" + payload(unsigned) + "\\n" + snapshot.signature, "utf8")
+    .update("competitor-key-registry-chain-envelope-v1\n" + payload(unsigned) + "\n" + snapshot.signature, "utf8")
     .digest("hex");
 }
 
