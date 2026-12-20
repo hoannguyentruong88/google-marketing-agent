@@ -1,10 +1,11 @@
 import { describe, expect, it } from "vitest";
+import { generateKeyPairSync } from "node:crypto";
 import { AccountStore } from "../src/core/context.js";
 import { registerAll } from "../src/server.js";
 import { fakeServer } from "./fakes.js";
 import {
   assertNoUnsupportedCompetitorKpiClaim, buildOpportunityMatrix, createFinding,
-  findingsToCsv, normalizePublicHttpUrl, renderMarkdownReport, computeEvidenceRecordSha256, computeEvidenceSetSha256, verifyEvidenceRecordSha256, verifyEvidenceSetSha256,
+  findingsToCsv, normalizePublicHttpUrl, renderMarkdownReport, computeEvidenceRecordSha256, computeEvidenceSetSha256, verifyEvidenceRecordSha256, verifyEvidenceSetSha256, createSignedEvidenceManifest, verifySignedEvidenceManifest,
   type EvidenceFinding, type ResearchRun,
 } from "../src/competitor-intelligence/index.js";
 
@@ -372,5 +373,51 @@ describe("V1.8 evidence checksum verification", () => {
   });
   it("returns INVALID_INPUT for malformed evidence-set digests", () => {
     expect(verifyEvidenceSetSha256([one], "xyz")).toMatchObject({ status: "INVALID_INPUT" });
+  });
+});
+
+
+describe("V1.9 Ed25519 signed evidence manifest", () => {
+  const finding: EvidenceFinding = {
+    id: "signed-1", category: "landing-page", claim: "Observed public page",
+    sourcePlane: "PUBLIC_COMPETITOR", evidenceClass: "PUBLIC_OBSERVATION",
+    sourceName: "Public page", observedAt: "2026-12-20T00:00:00.000Z",
+    scope: "competitor", confidence: "medium", limitations: [],
+  };
+  const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+  const privateKeyPem = privateKey.export({ type: "pkcs8", format: "pem" }).toString();
+  const publicKeyPem = publicKey.export({ type: "spki", format: "pem" }).toString();
+
+  it("creates and verifies a signed manifest with the trusted public key", () => {
+    const manifest = createSignedEvidenceManifest([finding], "test-key-1", privateKeyPem);
+    expect(verifySignedEvidenceManifest([finding], manifest, "test-key-1", publicKeyPem)).toMatchObject({
+      status: "VERIFIED", keyId: "test-key-1", evidenceCount: 1,
+    });
+  });
+  it("rejects evidence modified after the manifest was signed", () => {
+    const manifest = createSignedEvidenceManifest([finding], "test-key-1", privateKeyPem);
+    expect(verifySignedEvidenceManifest([{ ...finding, claim: "Changed" }], manifest, "test-key-1", publicKeyPem))
+      .toMatchObject({ status: "SIGNATURE_MISMATCH" });
+  });
+  it("rejects a manifest whose signature was modified", () => {
+    const manifest = createSignedEvidenceManifest([finding], "test-key-1", privateKeyPem);
+    const altered = { ...manifest, signature: Buffer.from("invalid").toString("base64") };
+    expect(verifySignedEvidenceManifest([finding], altered, "test-key-1", publicKeyPem))
+      .toMatchObject({ status: "SIGNATURE_MISMATCH" });
+  });
+  it("requires the caller's trusted key ID to match the manifest key ID", () => {
+    const manifest = createSignedEvidenceManifest([finding], "test-key-1", privateKeyPem);
+    expect(verifySignedEvidenceManifest([finding], manifest, "untrusted-key", publicKeyPem))
+      .toMatchObject({ status: "INVALID_INPUT" });
+  });
+  it("rejects malformed manifests and invalid public keys safely", () => {
+    const manifest = createSignedEvidenceManifest([finding], "test-key-1", privateKeyPem);
+    expect(verifySignedEvidenceManifest([finding], { ...manifest, evidenceCount: -1 }, "test-key-1", publicKeyPem))
+      .toMatchObject({ status: "INVALID_INPUT" });
+    expect(verifySignedEvidenceManifest([finding], manifest, "test-key-1", "not a PEM key"))
+      .toMatchObject({ status: "INVALID_INPUT" });
+  });
+  it("rejects an empty signing key ID", () => {
+    expect(() => createSignedEvidenceManifest([finding], " ", privateKeyPem)).toThrow("keyId");
   });
 });
