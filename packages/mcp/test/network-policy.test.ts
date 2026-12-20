@@ -13,6 +13,15 @@ describe("V1.19 public collector network policy", () => {
     expect(validateResolvedPublicAddresses(["192.0.0.8"])).toMatchObject({ status: "BLOCK" });
     expect(validateResolvedPublicAddresses(["192.88.99.1"])).toMatchObject({ status: "BLOCK" });
     expect(validateResolvedPublicAddresses([])).toMatchObject({ status: "BLOCK" });
+    expect(validateResolvedPublicAddresses(["8.8.8.8", "8.8.8.8"])).toMatchObject({ status: "BLOCK" });
+    expect(validateResolvedPublicAddresses(["8.8.8.999"])).toMatchObject({ status: "BLOCK" });
+    expect(validateResolvedPublicAddresses(["169.254.1.1"])).toMatchObject({ status: "BLOCK" });
+    expect(validateResolvedPublicAddresses(["100.64.0.1"])).toMatchObject({ status: "BLOCK" });
+    expect(validateResolvedPublicAddresses(["192.168.1.1"])).toMatchObject({ status: "BLOCK" });
+    expect(validateResolvedPublicAddresses(["198.51.100.10"])).toMatchObject({ status: "BLOCK" });
+    expect(validateResolvedPublicAddresses(["203.0.113.10"])).toMatchObject({ status: "BLOCK" });
+    expect(validateResolvedPublicAddresses(Array(33).fill( "8.8.8.8").map((ip, i) => i === 0 ? ip : `8.8.4.${i}`)))
+      .toMatchObject({ status: "BLOCK" });
   });
 
   it("allows same-host redirects and blocks cross-host or HTTPS downgrade", () => {
