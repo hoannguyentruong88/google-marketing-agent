@@ -36,3 +36,4 @@ Competitor Intelligence provides read-only MCP tools and deterministic analysis 
 
 - Automated scheduled crawling, Ads Transparency Center API queries, persistent checkpoint storage, and remote key distribution remain out of scope unless explicitly integrated and verified in a target runtime environment.
 - Passing unit and E2E tests verifies deterministic library and security-boundary behavior; live deployment readiness still requires environment-specific runtime and integration verification.
+- See [V1.60 Remediation Report](./remediation-v1.60.md) for the complete remediation record of audit findings `F-01` through `F-15`, dependency security audit results, and P3 operational readiness gaps.
