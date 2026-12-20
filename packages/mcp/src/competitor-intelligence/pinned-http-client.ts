@@ -16,7 +16,15 @@ export type PinnedFetchResult =
  * Redirects are returned as ordinary HTTP responses and are never followed.
  * TLS still verifies the URL hostname; only socket address resolution is pinned.
  */
-export function fetchPinnedPublicPage(plan: PinnedPublicRequestPlan): Promise<PinnedFetchResult> {
+export interface PinnedFetchTlsOptions {
+  /** Explicit trust anchor, primarily for controlled private PKI deployments and integration tests. */
+  ca?: string | Buffer;
+}
+
+export function fetchPinnedPublicPage(
+  plan: PinnedPublicRequestPlan,
+  tlsOptions: PinnedFetchTlsOptions = {},
+): Promise<PinnedFetchResult> {
   return new Promise((resolve) => {
     let settled = false;
     let deadline: ReturnType<typeof setTimeout> | undefined;
@@ -52,7 +60,7 @@ export function fetchPinnedPublicPage(plan: PinnedPublicRequestPlan): Promise<Pi
       path: url.pathname + url.search,
       headers: { Host: plan.hostHeader, Accept: "text/html, application/json, text/plain" },
       agent: false,
-      ...(plan.protocol === "https:" ? { servername: plan.tlsServername ?? plan.hostname } : {}),
+      ...(plan.protocol === "https:" ? { servername: plan.tlsServername ?? plan.hostname, ...(tlsOptions.ca ? { ca: tlsOptions.ca } : {}) } : {}),
       // Ignore the resolver's hostname lookup and return the validated address.
       lookup: ((_hostname: string, options: number | { family?: number; hints?: number; all?: boolean },
         callback: ((error: NodeJS.ErrnoException | null, address: string, family: number) => void) |
