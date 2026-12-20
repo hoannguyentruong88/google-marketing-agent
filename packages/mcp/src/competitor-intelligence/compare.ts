@@ -51,7 +51,11 @@ function selectConservativeSourceRepresentatives(findings: EvidenceFinding[]): E
     const groupKey = JSON.stringify([finding.category.trim().toLowerCase(), fingerprint]);
     const sourceEvidenceKey = JSON.stringify([groupKey, finding.scope, sourceIdentity(finding)]);
     const existing = representatives.get(sourceEvidenceKey);
-    if (!existing || confidenceRank[finding.confidence] < confidenceRank[existing.confidence]) {
+    if (
+      !existing ||
+      confidenceRank[finding.confidence] < confidenceRank[existing.confidence] ||
+      (finding.confidence === existing.confidence && finding.id.localeCompare(existing.id) < 0)
+    ) {
       representatives.set(sourceEvidenceKey, finding);
     }
   }
