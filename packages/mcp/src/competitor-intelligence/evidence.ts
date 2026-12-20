@@ -9,10 +9,10 @@ export function createFinding<T>(input: {
   if (input.scope === "customer" && input.sourcePlane === "PUBLIC_COMPETITOR") throw new Error("Public competitor observations cannot be represented as customer-scoped evidence");
   if (input.sourceUrl) {
     const url = new URL(input.sourceUrl);
-    if (!["http:","https:"].includes(url.protocol)) throw new Error("Evidence source URLs must use HTTP(S)");
+    if (!["http:", "https:"].includes(url.protocol)) throw new Error("Evidence source URLs must use HTTP(S)");
   }
   return { ...input, observedAt: (input.observedAt ?? new Date()).toISOString(), limitations: input.limitations ?? [] };
 }
 export function assertNoUnsupportedCompetitorKpiClaim(claim: string): void {
-  if (/\\b(spend|budget|cpa|roas|revenue|conversion rate|bid strategy)\\b/i.test(claim)) throw new Error("Do not assert competitor financial/performance KPIs from public signals; use UNKNOWN or a clearly labelled third-party estimate with source evidence.");
+  if (/\b(spend|budget|cpa|roas|revenue|conversion rate|bid strategy)\b/i.test(claim)) throw new Error("Do not assert competitor financial/performance KPIs from public signals; use UNKNOWN or a clearly labelled third-party estimate with source evidence.");
 }
