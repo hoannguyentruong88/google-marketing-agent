@@ -6,6 +6,7 @@ import { Config, Credentials, Profile, configPaths } from "./config.js";
 import { AccountStore } from "./context.js";
 import { liveDiscoverDeps } from "./discover.js";
 import { formatError } from "./errors.js";
+import { redactString } from "./redaction.js";
 
 export type Line = { ok: boolean; label: string; fix?: string };
 export type Probes = {
@@ -106,7 +107,10 @@ export async function runDoctor(p: Probes): Promise<Line[]> {
 }
 
 export const renderDoctor = (lines: Line[]) =>
-  lines.map((l) => `${l.ok ? "✓" : "✗"} ${l.label}${l.fix ? `\n    → ${l.fix}` : ""}`).join("\n");
+  redactString(
+    lines.map((l) => `${l.ok ? "✓" : "✗"} ${l.label}${l.fix ? `\n    → ${l.fix}` : ""}`).join("\n"),
+    { boundary: "cli_output" },
+  ).value;
 
 export function liveProbes(store: AccountStore): Probes {
   const ctxFor = (alias: string) => store.context(alias);
