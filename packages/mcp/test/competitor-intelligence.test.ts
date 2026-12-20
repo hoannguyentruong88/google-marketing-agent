@@ -688,3 +688,42 @@ describe("V1.32 deterministic opportunity ordering", () => {
     expect(forward[0].evidenceIds).toEqual(["order-customer-a", "order-public-a"]);
   });
 });
+
+
+describe("V1.33 opportunity title collision ordering", () => {
+  const makePair = (prefix: string, start: string, end: string): EvidenceFinding[] => {
+    const comparison = {
+      intent: "demo", market: "US", device: "all" as const,
+      dateRange: { start, end }, measurement: "page presence",
+    };
+    return [
+      {
+        id: prefix + "-public", category: "landing-page", comparison,
+        claim: "Public demo page", sourcePlane: "PUBLIC_COMPETITOR",
+        evidenceClass: "PUBLIC_OBSERVATION", sourceName: "Competitor page",
+        sourceUrl: "https://competitor.example/" + prefix,
+        observedAt: "2026-12-20T08:00:00.000Z", scope: "competitor",
+        confidence: "low", limitations: [],
+      },
+      {
+        id: prefix + "-customer", category: "landing-page", comparison,
+        claim: "Customer demo page", sourcePlane: "CUSTOMER_GOOGLE_ACCOUNT",
+        evidenceClass: "VERIFIED", sourceName: "Customer GSC",
+        observedAt: "2026-12-20T08:00:00.000Z", scope: "customer",
+        confidence: "medium", limitations: [],
+      },
+    ] as EvidenceFinding[];
+  };
+
+  it("stabilizes ordering when distinct comparison groups share the same title", () => {
+    const earlier = makePair("range-a", "2026-11-01", "2026-11-30");
+    const later = makePair("range-b", "2026-12-01", "2026-12-20");
+    const forward = buildOpportunityMatrix([...later, ...earlier]);
+    const reverse = buildOpportunityMatrix([...earlier].reverse().concat([...later].reverse()));
+    expect(forward).toEqual(reverse);
+    expect(forward.map((item) => item.evidenceIds)).toEqual([
+      ["range-a-customer", "range-a-public"],
+      ["range-b-customer", "range-b-public"],
+    ]);
+  });
+});
