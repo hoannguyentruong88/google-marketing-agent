@@ -41,7 +41,7 @@ describe("V1.23 IP-pinned Node HTTP transport", () => {
       response.end("<title>Public competitor page</title>");
     });
     const result = await fetchPinnedPublicPage(plan(port));
-    expect(result.status).toBe("FETCHED");
+    expect(result.status, result.status === "REJECTED" ? result.reason : "Expected a fetched response").toBe("FETCHED");
     if (result.status === "FETCHED") {
       expect(result.response.connectedAddress).toBe("127.0.0.1");
       expect(result.body.toString()).toContain("Public competitor page");
