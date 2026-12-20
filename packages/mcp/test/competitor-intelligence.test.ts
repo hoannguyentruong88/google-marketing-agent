@@ -4,7 +4,7 @@ import { registerAll } from "../src/server.js";
 import { fakeServer } from "./fakes.js";
 import {
   assertNoUnsupportedCompetitorKpiClaim, buildOpportunityMatrix, createFinding,
-  findingsToCsv, normalizePublicHttpUrl, renderMarkdownReport,
+  findingsToCsv, normalizePublicHttpUrl, renderMarkdownReport, computeEvidenceRecordSha256,
   type EvidenceFinding, type ResearchRun,
 } from "../src/competitor-intelligence/index.js";
 
@@ -263,5 +263,25 @@ describe("V1.4 source coverage and evidence integrity", () => {
       findings: [{ ...withoutObservedAt, provenance: undefined, limitations: [] }],
     });
     expect(result.content[0].text).toContain('"findings": 1');
+  });
+});
+
+
+describe("V1.6 deterministic evidence record integrity", () => {
+  it("produces the same SHA-256 when object key insertion order differs", () => {
+    const first = findings[0];
+    const reordered = Object.fromEntries(Object.entries(first).reverse()) as unknown as EvidenceFinding;
+    expect(computeEvidenceRecordSha256(first)).toBe(computeEvidenceRecordSha256(reordered));
+  });
+  it("changes the checksum when evidence content changes", () => {
+    expect(computeEvidenceRecordSha256(findings[0])).not.toBe(
+      computeEvidenceRecordSha256({ ...findings[0], claim: "Changed claim" }),
+    );
+  });
+  it("exports the record checksum in Markdown and CSV", () => {
+    const digest = computeEvidenceRecordSha256(findings[0]);
+    const run: ResearchRun = { id: "hash-run", createdAt: "2026-12-20T00:00:00.000Z", competitors: [], findings: [findings[0]], warnings: [], unavailableSources: [] };
+    expect(renderMarkdownReport(run)).toContain(digest);
+    expect(findingsToCsv([findings[0]])).toContain(digest);
   });
 });
