@@ -2,7 +2,26 @@ import type { ComparisonDimensions, EvidenceClass, EvidenceFinding, EvidenceProv
 import { assertEvidenceProvenance } from "./provenance-integrity.js";
 import { normalizePublicHttpUrl } from "./url-safety.js";
 
-const UNSUPPORTED_PUBLIC_KPI = /\b(spend|budget|cpa|roas|revenue|conversion rate|bid strategy)\b/i;
+const INVISIBLE_UNICODE = /[\u200b-\u200f\u202a-\u202e\u2060\ufeff]/g;
+const UNSUPPORTED_PUBLIC_KPI = /\b(spend|ad[- ]?spend|budget|cpa|cac|cpc|cpm|roas|roi|acos|mer|ltv|revenue|conversion rate|cvr|bid strategy|bidding strategy)\b/i;
+
+export const ALLOWED_SCOPES_BY_PLANE: Readonly<Record<SourcePlane, ReadonlySet<EvidenceFinding["scope"]>>> = {
+  CUSTOMER_GOOGLE_ACCOUNT: new Set(["customer"]),
+  PUBLIC_COMPETITOR: new Set(["competitor"]),
+  THIRD_PARTY_PROVIDER: new Set(["competitor", "customer", "market"]),
+  USER_SUPPLIED: new Set(["competitor", "customer", "market"]),
+};
+
+export const ALLOWED_EVIDENCE_CLASSES_BY_PLANE: Readonly<Record<SourcePlane, ReadonlySet<EvidenceClass>>> = {
+  CUSTOMER_GOOGLE_ACCOUNT: new Set(["VERIFIED", "INFERENCE", "UNKNOWN"]),
+  PUBLIC_COMPETITOR: new Set(["PUBLIC_OBSERVATION", "INFERENCE", "UNKNOWN"]),
+  THIRD_PARTY_PROVIDER: new Set(["THIRD_PARTY_ESTIMATE", "INFERENCE", "UNKNOWN"]),
+  USER_SUPPLIED: new Set(["PUBLIC_OBSERVATION", "INFERENCE", "UNKNOWN"]),
+};
+
+function sanitizeClaimForPolicyCheck(claim: string): string {
+  return String(claim ?? "").replace(INVISIBLE_UNICODE, "");
+}
 
 export function assertEvidencePolicy(input: {
   sourcePlane: SourcePlane;
@@ -10,6 +29,12 @@ export function assertEvidencePolicy(input: {
   scope: "competitor" | "customer" | "market";
   claim: string;
 }): void {
+  if (!input || typeof input !== "object") {
+    throw new Error("Evidence input must be an object");
+  }
+  if (!Object.prototype.hasOwnProperty.call(ALLOWED_SCOPES_BY_PLANE, input.sourcePlane)) {
+    throw new Error("Unsupported evidence source plane");
+  }
   if (input.evidenceClass === "THIRD_PARTY_ESTIMATE" && input.sourcePlane !== "THIRD_PARTY_PROVIDER") {
     throw new Error("Third-party estimates must use THIRD_PARTY_PROVIDER source plane");
   }
@@ -19,13 +44,17 @@ export function assertEvidencePolicy(input: {
   if (input.sourcePlane === "PUBLIC_COMPETITOR" && input.scope !== "competitor") {
     throw new Error("Public competitor evidence must use competitor scope");
   }
-  if (input.scope === "competitor" && input.sourcePlane === "CUSTOMER_GOOGLE_ACCOUNT") {
-    throw new Error("Customer Google account data cannot be represented as competitor-scoped evidence");
+  if (!ALLOWED_SCOPES_BY_PLANE[input.sourcePlane].has(input.scope)) {
+    throw new Error(`Evidence scope is incompatible with source plane ${input.sourcePlane}`);
   }
-  if (input.scope === "customer" && input.sourcePlane === "PUBLIC_COMPETITOR") {
-    throw new Error("Public competitor observations cannot be represented as customer-scoped evidence");
+  if (!ALLOWED_EVIDENCE_CLASSES_BY_PLANE[input.sourcePlane].has(input.evidenceClass)) {
+    throw new Error(`Evidence class ${input.evidenceClass} is incompatible with source plane ${input.sourcePlane}`);
   }
-  if (input.sourcePlane === "PUBLIC_COMPETITOR" && UNSUPPORTED_PUBLIC_KPI.test(input.claim)) {
+  const normalizedClaim = sanitizeClaimForPolicyCheck(input.claim);
+  if (
+    (input.sourcePlane === "PUBLIC_COMPETITOR" || (input.sourcePlane === "USER_SUPPLIED" && input.scope === "competitor")) &&
+    UNSUPPORTED_PUBLIC_KPI.test(normalizedClaim)
+  ) {
     throw new Error("Public observations cannot substantiate competitor financial or performance KPIs");
   }
 }
@@ -53,7 +82,7 @@ export function createFinding<T>(input: {
 }
 
 export function assertNoUnsupportedCompetitorKpiClaim(claim: string): void {
-  if (UNSUPPORTED_PUBLIC_KPI.test(claim)) {
+  if (UNSUPPORTED_PUBLIC_KPI.test(sanitizeClaimForPolicyCheck(claim))) {
     throw new Error("Do not assert competitor financial/performance KPIs from public signals; use UNKNOWN or a clearly labelled third-party estimate with source evidence.");
   }
 }

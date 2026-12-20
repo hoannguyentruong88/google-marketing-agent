@@ -88,6 +88,10 @@ export function validatePinnedTransportResponse(
   if (isIP(response.connectedAddress) !== 4 || response.connectedAddress !== plan.connectAddress) {
     return { status: "REJECT", reason: "Socket peer does not match the DNS-pinned address" };
   }
+  const peerPolicy = validateResolvedPublicAddresses([response.connectedAddress]);
+  if (peerPolicy.status !== "ALLOW") {
+    return { status: "REJECT", reason: `Socket peer address is not permitted: ${peerPolicy.reason}` };
+  }
   if (plan.protocol === "https:" && response.tlsAuthorized !== true) {
     return { status: "REJECT", reason: "TLS certificate was not authorized for the requested hostname" };
   }

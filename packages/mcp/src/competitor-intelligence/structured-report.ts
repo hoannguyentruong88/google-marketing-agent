@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto";
 import type { CompetitorInput, EvidenceFinding } from "./types.js";
+import { assertEvidencePolicy } from "./evidence.js";
+import { normalizeFindingProvenance } from "./provenance-integrity.js";
 import {
   buildCompetitorIntelligenceReport,
   type CompetitorIntelligenceReport,
@@ -85,12 +87,23 @@ export interface ExecutiveIntelligenceReport {
 export function buildExecutiveIntelligenceReport(
   input: ExecutiveIntelligenceReportInput,
 ): ExecutiveIntelligenceReport {
+  if (!input || typeof input !== "object") {
+    throw new Error("Executive report input must be an object");
+  }
+  if (!Array.isArray(input.findings)) {
+    throw new Error("Executive report findings must be an array");
+  }
+  const normalizedFindings = input.findings.map((finding) => {
+    assertEvidencePolicy(finding);
+    return normalizeFindingProvenance(finding);
+  });
+
   const coreReport = buildCompetitorIntelligenceReport({
     runId: input.runId,
     generatedAt: input.generatedAt,
     referenceTime: input.referenceTime,
     competitors: input.competitors,
-    findings: input.findings,
+    findings: normalizedFindings,
     coverageInputs: input.coverageInputs,
     freshnessPolicies: input.freshnessPolicies,
     consistencyOptions: input.consistencyOptions,
@@ -101,7 +114,7 @@ export function buildExecutiveIntelligenceReport(
 
   const deduplicatedOpportunities = deduplicateAndPrioritizeOpportunities(
     coreReport.opportunities,
-    input.findings,
+    normalizedFindings,
     {
       referenceTime: coreReport.referenceTime,
       freshnessPolicies: input.freshnessPolicies,
@@ -110,7 +123,7 @@ export function buildExecutiveIntelligenceReport(
   );
 
   const evidenceGraph = buildEvidenceGraph(
-    input.findings,
+    normalizedFindings,
     deduplicatedOpportunities.deduplicatedOpportunities.map(d => d.canonical),
   );
 

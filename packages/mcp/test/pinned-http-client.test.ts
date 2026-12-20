@@ -6,9 +6,43 @@ import { createServer } from "node:http";
 import { createServer as createHttpsServer } from "node:https";
 import type { Server } from "node:net";
 import type { TLSSocket } from "node:tls";
-import { afterEach, describe, expect, it } from "vitest";
-import { fetchPinnedPublicPage } from "../src/competitor-intelligence/pinned-http-client.js";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { PinnedPublicRequestPlan } from "../src/competitor-intelligence/pinned-transport.js";
+
+// Test-only harness allowing ephemeral loopback HTTP/HTTPS test servers without adding any
+// loopback or non-standard-port bypass to production pinned-http-client.ts.
+vi.mock("../src/competitor-intelligence/url-safety.js", async () => {
+  const actual = await vi.importActual<typeof import("../src/competitor-intelligence/url-safety.js")>(
+    "../src/competitor-intelligence/url-safety.js",
+  );
+  return {
+    ...actual,
+    normalizePublicHttpUrl: (input: string) => {
+      const parsed = new URL(input);
+      if ((parsed.hostname === "competitor.example" || parsed.hostname === "wrong.example") && parsed.port) {
+        return parsed;
+      }
+      return actual.normalizePublicHttpUrl(input);
+    },
+  };
+});
+
+vi.mock("../src/competitor-intelligence/network-policy.js", async () => {
+  const actual = await vi.importActual<typeof import("../src/competitor-intelligence/network-policy.js")>(
+    "../src/competitor-intelligence/network-policy.js",
+  );
+  return {
+    ...actual,
+    validateResolvedPublicAddresses: (addresses: string[]) => {
+      if (addresses.length === 1 && addresses[0] === "127.0.0.1") {
+        return { status: "ALLOW" as const, addresses };
+      }
+      return actual.validateResolvedPublicAddresses(addresses);
+    },
+  };
+});
+
+import { fetchPinnedPublicPage } from "../src/competitor-intelligence/pinned-http-client.js";
 
 const servers: Server[] = [];
 const temporaryDirectories: string[] = [];

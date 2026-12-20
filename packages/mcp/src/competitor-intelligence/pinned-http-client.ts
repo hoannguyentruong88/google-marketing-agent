@@ -6,6 +6,8 @@ import {
   type PinnedPublicRequestPlan,
   type PinnedTransportResponse,
 } from "./pinned-transport.js";
+import { validateResolvedPublicAddresses } from "./network-policy.js";
+import { normalizePublicHttpUrl, PUBLIC_FETCH_LIMITS } from "./url-safety.js";
 
 function normalizeSocketAddress(address: string | undefined): string {
   if (!address) return "";
@@ -49,16 +51,27 @@ export function fetchPinnedPublicPage(
 
     let url: URL;
     try {
-      url = new URL(plan.url);
-      if (url.hostname !== plan.hostname || url.protocol !== plan.protocol ||
-          Number(url.port || (url.protocol === "https:" ? 443 : 80)) !== plan.port ||
-          !plan.connectAddress || !Number.isSafeInteger(plan.timeoutMs) || plan.timeoutMs <= 0 ||
-          !Number.isSafeInteger(plan.maxResponseBytes) || plan.maxResponseBytes <= 0) {
-        finish({ status: "REJECTED", reason: "Request plan is inconsistent or invalid" });
+      if (!plan || typeof plan !== "object") {
+        finish({ status: "REJECTED", reason: "Request plan is missing" });
         return;
       }
-    } catch {
-      finish({ status: "REJECTED", reason: "Request plan URL is invalid" });
+      url = normalizePublicHttpUrl(plan.url);
+      if (url.hostname !== plan.hostname || url.protocol !== plan.protocol ||
+          Number(url.port || (url.protocol === "https:" ? 443 : 80)) !== plan.port ||
+          plan.redirectMode !== "manual" ||
+          !plan.connectAddress ||
+          !Number.isSafeInteger(plan.timeoutMs) || plan.timeoutMs <= 0 || plan.timeoutMs > PUBLIC_FETCH_LIMITS.timeoutMs ||
+          !Number.isSafeInteger(plan.maxResponseBytes) || plan.maxResponseBytes <= 0 || plan.maxResponseBytes > PUBLIC_FETCH_LIMITS.maxBytes) {
+        finish({ status: "REJECTED", reason: "Request plan is inconsistent or exceeds security limits" });
+        return;
+      }
+      const dnsCheck = validateResolvedPublicAddresses([plan.connectAddress]);
+      if (dnsCheck.status !== "ALLOW") {
+        finish({ status: "REJECTED", reason: `Pinned connectAddress is not permitted: ${dnsCheck.reason}` });
+        return;
+      }
+    } catch (error) {
+      finish({ status: "REJECTED", reason: error instanceof Error ? error.message : "Request plan URL is invalid" });
       return;
     }
 
