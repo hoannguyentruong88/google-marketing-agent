@@ -77,7 +77,7 @@ describe("opportunity matrix and reports", () => {
     ];
     const [opportunity] = buildOpportunityMatrix(mixed);
     expect(opportunity.confidence).toBe("low");
-    expect(opportunity.evidenceIds).toEqual(["p1", "c1"]);
+    expect(opportunity.evidenceIds).toEqual(["c1", "p1"]);
   });
   it("uses medium when the weakest supporting evidence is medium", () => {
     const mixed = [{ ...findings[0], confidence:"high" as const }, { ...findings[1], confidence:"medium" as const }];
@@ -491,7 +491,7 @@ describe("V1.27 duplicate-source evidence suppression", () => {
   it("does not count repeated records from the same public URL twice", () => {
     const repeated = { ...competitor, id: "public-source-duplicate", claim: "Same page re-recorded" };
     const [opportunity] = buildOpportunityMatrix([competitor, repeated, customer]);
-    expect(opportunity.evidenceIds).toEqual(["public-source-1", "customer-source-1"]);
+    expect(opportunity.evidenceIds).toEqual(["customer-source-1", "public-source-1"]);
   });
   it("uses provenance source record identity to suppress repeated exports", () => {
     const withProvenance = { ...customer, provenance: {
@@ -501,7 +501,7 @@ describe("V1.27 duplicate-source evidence suppression", () => {
     } };
     const repeated = { ...withProvenance, id: "customer-source-duplicate", claim: "Same export repeated" };
     const [opportunity] = buildOpportunityMatrix([competitor, withProvenance, repeated]);
-    expect(opportunity.evidenceIds).toEqual(["public-source-1", "customer-source-1"]);
+    expect(opportunity.evidenceIds).toEqual(["customer-source-1", "public-source-1"]);
   });
 });
 
@@ -530,7 +530,7 @@ describe("V1.28 canonical source URL identity", () => {
       claim: "Same canonical page re-recorded",
     };
     const [opportunity] = buildOpportunityMatrix([competitor, repeated, customer]);
-    expect(opportunity.evidenceIds).toEqual(["canonical-source-1", "canonical-customer-1"]);
+    expect(opportunity.evidenceIds).toEqual(["canonical-customer-1", "canonical-source-1"]);
   });
 
   it("does not collapse distinct paths or query strings into one source", () => {
@@ -540,7 +540,7 @@ describe("V1.28 canonical source URL identity", () => {
     };
     const [opportunity] = buildOpportunityMatrix([competitor, distinct, customer]);
     expect(opportunity.evidenceIds).toEqual([
-      "canonical-source-1", "canonical-source-distinct", "canonical-customer-1",
+      "canonical-customer-1", "canonical-source-1", "canonical-source-distinct",
     ]);
   });
 });
