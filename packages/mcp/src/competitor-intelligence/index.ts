@@ -10,3 +10,4 @@ export * from "./key-lifecycle-integrity.js";
 export * from "./key-lifecycle-registry.js";
 export * from "./key-registry-snapshot.js";
 export * from "./key-registry-chain.js";
+export * from "./key-lifecycle-consistency.js";
