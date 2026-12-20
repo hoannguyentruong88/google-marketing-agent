@@ -47,3 +47,28 @@ describe("opportunity matrix and reports", () => {
     expect(findingsToCsv(findings)).toContain("CUSTOMER_GOOGLE_ACCOUNT");
   });
 });
+
+
+describe("MCP report input guardrails", () => {
+  const server = fakeServer();
+  registerCompetitorIntelligenceTools(server as any);
+
+  it("rejects private or local evidence source URLs in reports", async () => {
+    await expect(server.tools.competitor_report.handler({
+      competitors: [],
+      findings: [{
+        id: "local", category: "tracking", claim: "Local endpoint", sourcePlane: "USER_SUPPLIED",
+        evidenceClass: "USER_SUPPLIED", sourceName: "User", sourceUrl: "http://127.0.0.1/admin",
+        scope: "market", confidence: "low", limitations: [],
+      }],
+      warnings: [], format: "markdown",
+    })).rejects.toThrow();
+  });
+
+  it("rejects cross-origin landing pages in reports", async () => {
+    await expect(server.tools.competitor_report.handler({
+      competitors: [{ domain: "competitor.example", landingPages: ["https://other.example/page"] }],
+      findings: [], warnings: [], format: "markdown",
+    })).rejects.toThrow(/declared origin/);
+  });
+});
