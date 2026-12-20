@@ -51,11 +51,19 @@ export function registerCompetitorIntelligenceTools(tool: Tool) {
   tool("competitor_compare", "Build a conservative opportunity matrix from explicitly supplied evidence findings. Customer and competitor source planes remain separate.", {
     findings: findingsSchema,
   }, async (args) => {
-    const findings = args.findings as EvidenceFinding[];
-    for (const f of findings) {
-      if (f.scope === "competitor" && f.sourcePlane === "CUSTOMER_GOOGLE_ACCOUNT") throw new Error("Customer account data cannot be competitor-scoped");
-      if (f.scope === "customer" && f.sourcePlane === "PUBLIC_COMPETITOR") throw new Error("Public competitor data cannot be customer-scoped");
-      if (f.evidenceClass === "THIRD_PARTY_ESTIMATE" && f.sourcePlane !== "THIRD_PARTY_PROVIDER") throw new Error("Third-party estimates require THIRD_PARTY_PROVIDER");
+    const findings = (args.findings as EvidenceFinding[]).map((finding) => ({
+      ...finding,
+      observedAt: finding.observedAt ?? new Date().toISOString(),
+      limitations: finding.limitations ?? [],
+    }));
+    for (const finding of findings) {
+      if (finding.scope === "competitor" && finding.sourcePlane === "CUSTOMER_GOOGLE_ACCOUNT") throw new Error("Customer account data cannot be competitor-scoped");
+      if (finding.scope === "customer" && finding.sourcePlane === "PUBLIC_COMPETITOR") throw new Error("Public competitor data cannot be customer-scoped");
+      if (finding.evidenceClass === "THIRD_PARTY_ESTIMATE" && finding.sourcePlane !== "THIRD_PARTY_PROVIDER") throw new Error("Third-party estimates require THIRD_PARTY_PROVIDER");
+      if (finding.sourceUrl && !["http:", "https:"].includes(new URL(finding.sourceUrl).protocol)) throw new Error("Evidence URLs must use HTTP(S)");
+      if (finding.scope === "competitor" && finding.sourcePlane === "PUBLIC_COMPETITOR" && /\\b(spend|budget|cpa|roas|revenue|conversion rate|bid strategy)\\b/i.test(finding.claim)) {
+        throw new Error("Public observations cannot substantiate competitor financial or performance KPIs");
+      }
     }
     return text(JSON.stringify({ findings: findings.length, opportunities: buildOpportunityMatrix(findings) }, null, 2));
   }, { noAccount: true });
