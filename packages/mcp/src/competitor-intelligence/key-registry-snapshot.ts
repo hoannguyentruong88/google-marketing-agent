@@ -57,7 +57,7 @@ function canonicalRegistry(registry: TrustedEd25519Key[]): string {
 
 export function computeKeyRegistrySnapshotSha256(registry: TrustedEd25519Key[]): string {
   return createHash("sha256")
-    .update("competitor-key-registry-snapshot-v1\\n" + canonicalRegistry(registry), "utf8")
+    .update("competitor-key-registry-snapshot-v1\n" + canonicalRegistry(registry), "utf8")
     .digest("hex");
 }
 
@@ -68,7 +68,7 @@ function snapshotPayload(snapshot: Omit<SignedKeyRegistrySnapshot, "signature">)
     snapshot.signerKeyId,
     String(snapshot.keyCount),
     snapshot.registrySha256,
-  ].join("\\n");
+  ].join("\n");
 }
 
 /** Signs a canonical registry snapshot. The signing private key remains caller-managed. */
