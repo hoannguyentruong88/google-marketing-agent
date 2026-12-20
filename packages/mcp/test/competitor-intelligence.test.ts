@@ -13,7 +13,6 @@ describe("competitor evidence boundaries", () => {
   });
   it("blocks unsupported financial KPIs on public competitor evidence", () => {
     const bad = [{ id:"x", category:"ads", claim:"Competitor ROAS is 8x", sourcePlane:"PUBLIC_COMPETITOR", evidenceClass:"PUBLIC_OBSERVATION", sourceName:"Public page", scope:"competitor", confidence:"low", limitations:[] }];
-    // The MCP tool validates this boundary before building the opportunity matrix.
     expect(() => assertNoUnsupportedCompetitorKpiClaim(bad[0].claim)).toThrow();
   });
   it("requires third-party provider provenance for estimates", () => {
@@ -43,13 +42,26 @@ describe("opportunity matrix and reports", () => {
     expect(buildOpportunityMatrix(findings)).toHaveLength(1);
     expect(buildOpportunityMatrix([findings[0]])).toHaveLength(0);
   });
+  it("uses the weakest supporting confidence, not the strongest finding", () => {
+    const mixed = [
+      { ...findings[0], confidence: "high" as const },
+      { ...findings[1], confidence: "low" as const },
+      { id:"m1", category:"landing-page", claim:"Market note", sourcePlane:"USER_SUPPLIED" as const, evidenceClass:"UNKNOWN" as const, sourceName:"Note", observedAt:"2026-12-20T00:00:00.000Z", scope:"market" as const, confidence:"high" as const, limitations:[] },
+    ];
+    const [opportunity] = buildOpportunityMatrix(mixed);
+    expect(opportunity.confidence).toBe("low");
+    expect(opportunity.evidenceIds).toEqual(["p1", "c1"]);
+  });
+  it("uses medium when the weakest supporting evidence is medium", () => {
+    const mixed = [{ ...findings[0], confidence:"high" as const }, { ...findings[1], confidence:"medium" as const }];
+    expect(buildOpportunityMatrix(mixed)[0].confidence).toBe("medium");
+  });
   it("exports provenance in Markdown and CSV", () => {
     const run: ResearchRun = { id:"run-1", createdAt:"2026-12-20T00:00:00.000Z", competitors:[{domain:"competitor.example"}], findings, warnings:["Coverage not guaranteed"], unavailableSources:[{source:"Crawler",reason:"Not implemented"}] };
     expect(renderMarkdownReport(run, buildOpportunityMatrix(findings))).toContain("PUBLIC_OBSERVATION");
     expect(findingsToCsv(findings)).toContain("CUSTOMER_GOOGLE_ACCOUNT");
   });
 });
-
 
 describe("MCP report input guardrails", () => {
   const server = fakeServer();
