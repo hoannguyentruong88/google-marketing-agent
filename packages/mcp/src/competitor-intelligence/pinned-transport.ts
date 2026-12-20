@@ -60,6 +60,7 @@ export interface PinnedTransportResponse {
   statusCode: number;
   elapsedMs: number;
   bodyBytes: number;
+  declaredContentLength?: number;
   contentType?: string;
   tlsAuthorized?: boolean;
   redirectCount: number;
@@ -96,6 +97,14 @@ export function validatePinnedTransportResponse(
   if (!Number.isSafeInteger(response.bodyBytes) || response.bodyBytes < 0 ||
       response.bodyBytes > plan.maxResponseBytes) {
     return { status: "REJECT", reason: "Response body exceeds the configured byte limit" };
+  }
+  if (response.contentType === undefined || response.contentType.trim().length === 0) {
+    return { status: "REJECT", reason: "A permitted response content type is required" };
+  }
+  if (response.declaredContentLength !== undefined &&
+      (!Number.isSafeInteger(response.declaredContentLength) || response.declaredContentLength < 0 ||
+       response.declaredContentLength > plan.maxResponseBytes)) {
+    return { status: "REJECT", reason: "Declared response length is invalid or exceeds the configured byte limit" };
   }
   const metadata = validatePublicResponseMetadata({
     statusCode: response.statusCode,
