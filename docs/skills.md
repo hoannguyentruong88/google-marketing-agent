@@ -9,6 +9,14 @@ other agents that support skills can load them too. They all need the MCP server
 
 You don't call skills by name. Ask in plain language and the matching skill loads.
 
+## Competitor research (V1.0)
+
+### `competitor-intelligence`
+
+**Say:** "Research these competitors", "Compare competitor landing pages", "Find public tracking signals"
+
+Prepares and validates a public research scope, keeps public observations separate from customer-owned Ads/GA4/GSC/GTM data, and produces an evidence-labelled opportunity matrix and report. The current MCP scope tool does not crawl websites or query an Ads Transparency Center API. No competitor private account access or Google-account writes are performed. See [Competitor Intelligence](competitor-intelligence.md).
+
 ## Analyse, report and set up
 
 ### `setup`

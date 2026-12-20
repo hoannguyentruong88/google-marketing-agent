@@ -12,6 +12,7 @@ import { registerAccountTools } from "./accounts/tools.js";
 import { registerGuide } from "./accounts/guide-tool.js";
 import { registerChangesList } from "./accounts/changes.js";
 import { registerProfileTool } from "./accounts/profile-tool.js";
+import { registerCompetitorIntelligenceTools } from "./competitor-intelligence/tools.js";
 
 export function registerAll(server: { tool: (...a: any[]) => void }, store: AccountStore, opts: { writes?: boolean } = {}) {
   const writes = opts.writes ?? store.anyWritable();
@@ -20,6 +21,7 @@ export function registerAll(server: { tool: (...a: any[]) => void }, store: Acco
   registerGuide(tool);
   registerChangesList(tool); // read tools: always available
   registerProfileTool(tool);
+  registerCompetitorIntelligenceTools(tool); // public-scope tools: read-only, no account context
   registerAdsReadTools(tool);
   registerGa4ReadTools(tool);
   registerGa4AdminTools(tool, { writes });

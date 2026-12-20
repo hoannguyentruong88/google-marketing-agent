@@ -1,0 +1,121 @@
+import { describe, expect, it } from "vitest";
+import { AccountStore } from "../src/core/context.js";
+import { registerAll } from "../src/server.js";
+import { fakeServer } from "./fakes.js";
+import {
+  assertNoUnsupportedCompetitorKpiClaim, buildOpportunityMatrix, createFinding,
+  findingsToCsv, normalizePublicHttpUrl, renderMarkdownReport,
+  type EvidenceFinding, type ResearchRun,
+} from "../src/competitor-intelligence/index.js";
+
+describe("competitor evidence boundaries", () => {
+  it("rejects customer data labelled as competitor evidence", () => {
+    expect(() => createFinding({ id:"x", category:"ads", claim:"auction row", sourcePlane:"CUSTOMER_GOOGLE_ACCOUNT", evidenceClass:"VERIFIED", sourceName:"Google Ads", scope:"competitor", confidence:"high" })).toThrow();
+  });
+  it("blocks unsupported financial KPIs on public competitor evidence", () => {
+    const bad = [{ id:"x", category:"ads", claim:"Competitor ROAS is 8x", sourcePlane:"PUBLIC_COMPETITOR", evidenceClass:"PUBLIC_OBSERVATION", sourceName:"Public page", scope:"competitor", confidence:"low", limitations:[] }];
+    expect(() => assertNoUnsupportedCompetitorKpiClaim(bad[0].claim)).toThrow();
+  });
+  it("requires third-party provider provenance for estimates", () => {
+    expect(() => createFinding({ id:"x", category:"keyword", claim:"estimated volume", sourcePlane:"PUBLIC_COMPETITOR", evidenceClass:"THIRD_PARTY_ESTIMATE", sourceName:"provider", scope:"market", confidence:"low" })).toThrow();
+  });
+  it("rejects private source URLs in the exported finding helper", () => {
+    expect(() => createFinding({ id:"x", category:"tracking", claim:"local endpoint", sourcePlane:"USER_SUPPLIED", evidenceClass:"UNKNOWN", sourceName:"user", sourceUrl:"http://127.0.0.1/admin", scope:"market", confidence:"low" })).toThrow();
+  });
+  it("does not assert hidden competitor performance metrics", () => {
+    expect(() => assertNoUnsupportedCompetitorKpiClaim("Competitor ROAS is 8x")).toThrow();
+    expect(() => assertNoUnsupportedCompetitorKpiClaim("GTM ID string found in HTML")).not.toThrow();
+  });
+});
+
+describe("public URL guard", () => {
+  it("normalizes public URL and removes fragment", () => {
+    expect(normalizePublicHttpUrl("https://example.com/a#b").href).toBe("https://example.com/a");
+  });
+  it.each(["file:///etc/passwd","http://localhost/","http://127.0.0.1/","http://10.0.0.1/","http://192.168.1.1/","http://169.254.169.254/","http://user:pass@example.com/","http://example.com:8080/"])("rejects unsafe URL %s", url => {
+    expect(() => normalizePublicHttpUrl(url)).toThrow();
+  });
+});
+
+describe("opportunity matrix and reports", () => {
+  const findings: EvidenceFinding[] = [
+    { id:"p1", category:"landing-page", claim:"Dedicated demo page observed", sourcePlane:"PUBLIC_COMPETITOR", evidenceClass:"PUBLIC_OBSERVATION", sourceName:"Page", sourceUrl:"https://competitor.example/demo", observedAt:"2026-12-20T00:00:00.000Z", scope:"competitor", confidence:"high", limitations:[] },
+    { id:"c1", category:"landing-page", claim:"Customer GSC impressions for related query", sourcePlane:"CUSTOMER_GOOGLE_ACCOUNT", evidenceClass:"VERIFIED", sourceName:"Search Console", observedAt:"2026-12-20T00:00:00.000Z", scope:"customer", confidence:"high", limitations:["API rows may be limited"] },
+  ];
+  it("creates opportunity only when both source scopes exist", () => {
+    expect(buildOpportunityMatrix(findings)).toHaveLength(1);
+    expect(buildOpportunityMatrix([findings[0]])).toHaveLength(0);
+  });
+  it("uses the weakest supporting confidence, not the strongest finding", () => {
+    const mixed = [
+      { ...findings[0], confidence: "high" as const },
+      { ...findings[1], confidence: "low" as const },
+      { id:"m1", category:"landing-page", claim:"Market note", sourcePlane:"USER_SUPPLIED" as const, evidenceClass:"UNKNOWN" as const, sourceName:"Note", observedAt:"2026-12-20T00:00:00.000Z", scope:"market" as const, confidence:"high" as const, limitations:[] },
+    ];
+    const [opportunity] = buildOpportunityMatrix(mixed);
+    expect(opportunity.confidence).toBe("low");
+    expect(opportunity.evidenceIds).toEqual(["p1", "c1"]);
+  });
+  it("uses medium when the weakest supporting evidence is medium", () => {
+    const mixed = [{ ...findings[0], confidence:"high" as const }, { ...findings[1], confidence:"medium" as const }];
+    expect(buildOpportunityMatrix(mixed)[0].confidence).toBe("medium");
+  });
+  it("exports provenance in Markdown and CSV", () => {
+    const run: ResearchRun = { id:"run-1", createdAt:"2026-12-20T00:00:00.000Z", competitors:[{domain:"competitor.example"}], findings, warnings:["Coverage not guaranteed"], unavailableSources:[{source:"Crawler",reason:"Not implemented"}] };
+    expect(renderMarkdownReport(run, buildOpportunityMatrix(findings))).toContain("PUBLIC\\_OBSERVATION");
+    expect(findingsToCsv(findings)).toContain("CUSTOMER_GOOGLE_ACCOUNT");
+  });
+  it("neutralizes spreadsheet formula prefixes in untrusted CSV fields", () => {
+    const malicious = [{ ...findings[0], claim: "=HYPERLINK(\"https://attacker.example\",\"click\")" }];
+    const csv = findingsToCsv(malicious);
+    expect(csv).toContain("'=HYPERLINK");
+    expect(csv).not.toContain(',"=HYPERLINK');
+  });
+  it("escapes HTML tags in untrusted Markdown evidence claims", () => {
+    const run: ResearchRun = {
+      id: "run-html", createdAt: "2026-12-20T00:00:00.000Z", competitors: [],
+      findings: [{ ...findings[0], claim: "<script>alert(1)</script>" }],
+      warnings: [], unavailableSources: [],
+    };
+    const markdown = renderMarkdownReport(run);
+    expect(markdown).toContain("\\<script\\>");
+    expect(markdown).not.toContain("<script>");
+  });
+});
+
+describe("MCP report input guardrails", () => {
+  const server = fakeServer();
+  registerAll(server as any, new AccountStore({ config: { accounts: {} }, credentials: { clientId: "i", clientSecret: "s", refreshToken: "r" } }));
+
+  it("rejects private or local evidence source URLs in reports", async () => {
+    await expect(server.tools.competitor_report.handler({
+      competitors: [],
+      findings: [{
+        id: "local", category: "tracking", claim: "Local endpoint", sourcePlane: "USER_SUPPLIED",
+        evidenceClass: "UNKNOWN", sourceName: "User", sourceUrl: "http://127.0.0.1/admin",
+        scope: "market", confidence: "low", limitations: [],
+      }],
+      warnings: [], format: "markdown",
+    })).resolves.toMatchObject({ content: [{ text: expect.stringContaining("IP literals") }] });
+  });
+
+  it("rejects cross-origin landing pages in reports", async () => {
+    await expect(server.tools.competitor_report.handler({
+      competitors: [{ domain: "competitor.example", landingPages: ["https://other.example/page"] }],
+      findings: [], warnings: [], format: "markdown",
+    })).resolves.toMatchObject({ content: [{ text: expect.stringContaining("declared origin") }] });
+  });
+  it("rejects duplicate evidence IDs in comparison input", async () => {
+    const duplicate = [
+      { id: "same", category: "ads", claim: "Public ad observed", sourcePlane: "PUBLIC_COMPETITOR", evidenceClass: "PUBLIC_OBSERVATION", sourceName: "Page", scope: "competitor", confidence: "high", limitations: [] },
+      { id: "same", category: "ads", claim: "Customer ad data", sourcePlane: "CUSTOMER_GOOGLE_ACCOUNT", evidenceClass: "VERIFIED", sourceName: "Google Ads", scope: "customer", confidence: "high", limitations: [] },
+    ];
+    await expect(server.tools.competitor_compare.handler({ findings: duplicate })).resolves.toMatchObject({ content: [{ text: expect.stringContaining("Duplicate evidence finding id") }] });
+  });
+  it("rejects public competitor evidence incorrectly labelled with market scope", async () => {
+    await expect(server.tools.competitor_compare.handler({ findings: [{
+      id: "bad-scope", category: "ads", claim: "Public ad observed", sourcePlane: "PUBLIC_COMPETITOR",
+      evidenceClass: "PUBLIC_OBSERVATION", sourceName: "Page", scope: "market", confidence: "high", limitations: [],
+    }] })).resolves.toMatchObject({ content: [{ text: expect.stringContaining("must use competitor scope") }] });
+  });
+});
