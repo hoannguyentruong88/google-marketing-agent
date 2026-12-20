@@ -12,3 +12,4 @@ export * from "./key-registry-snapshot.js";
 export * from "./key-registry-chain.js";
 export * from "./key-lifecycle-consistency.js";
 export * from "./key-registry-checkpoint.js";
+export * from "./source-collection.js";
