@@ -9,6 +9,11 @@ describe("competitor evidence boundaries", () => {
   it("rejects customer data labelled as competitor evidence", () => {
     expect(() => createFinding({ id:"x", category:"ads", claim:"auction row", sourcePlane:"CUSTOMER_GOOGLE_ACCOUNT", evidenceClass:"VERIFIED", sourceName:"Google Ads", scope:"competitor", confidence:"high" })).toThrow();
   });
+  it("blocks unsupported financial KPIs on public competitor evidence", () => {
+    const bad = [{ id:"x", category:"ads", claim:"Competitor ROAS is 8x", sourcePlane:"PUBLIC_COMPETITOR", evidenceClass:"PUBLIC_OBSERVATION", sourceName:"Public page", scope:"competitor", confidence:"low", limitations:[] }];
+    // The MCP tool validates this boundary before building the opportunity matrix.
+    expect(() => assertNoUnsupportedCompetitorKpiClaim(bad[0].claim)).toThrow();
+  });
   it("requires third-party provider provenance for estimates", () => {
     expect(() => createFinding({ id:"x", category:"keyword", claim:"estimated volume", sourcePlane:"PUBLIC_COMPETITOR", evidenceClass:"THIRD_PARTY_ESTIMATE", sourceName:"provider", scope:"market", confidence:"low" })).toThrow();
   });
