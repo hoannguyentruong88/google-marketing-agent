@@ -1,4 +1,5 @@
 import { normalizePublicHttpUrl } from "./url-safety.js";
+import { createFinding } from "./evidence.js";
 
 export interface PublicSourceCollectionRequest {
   requestId: string;
@@ -114,7 +115,6 @@ export function createPublicPageFinding(input: {
   if (!/^[a-f0-9]{64}$/.test(input.observation.contentSha256 ?? "")) {
     throw new Error("A SHA-256 content digest is required for public page evidence");
   }
-  const { createFinding } = requireEvidenceFactory();
   return createFinding({
     id: input.id,
     category: input.category,
