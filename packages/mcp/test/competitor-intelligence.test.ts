@@ -67,6 +67,16 @@ describe("opportunity matrix and reports", () => {
     expect(csv).toContain("'=HYPERLINK");
     expect(csv).not.toContain(',"=HYPERLINK');
   });
+  it("escapes HTML tags in untrusted Markdown evidence claims", () => {
+    const run: ResearchRun = {
+      id: "run-html", createdAt: "2026-12-20T00:00:00.000Z", competitors: [],
+      findings: [{ ...findings[0], claim: "<script>alert(1)</script>" }],
+      warnings: [], unavailableSources: [],
+    };
+    const markdown = renderMarkdownReport(run);
+    expect(markdown).toContain("\\<script\\>");
+    expect(markdown).not.toContain("<script>");
+  });
 });
 
 describe("MCP report input guardrails", () => {
