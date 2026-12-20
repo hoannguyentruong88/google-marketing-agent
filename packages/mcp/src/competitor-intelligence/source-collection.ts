@@ -1,5 +1,6 @@
 import { normalizePublicHttpUrl } from "./url-safety.js";
 import { createFinding } from "./evidence.js";
+import { parseStrictIsoTimestamp } from "./provenance-integrity.js";
 
 export interface PublicSourceCollectionRequest {
   requestId: string;
@@ -115,6 +116,10 @@ export function createPublicPageFinding(input: {
   if (!/^[a-f0-9]{64}$/.test(input.observation.contentSha256 ?? "")) {
     throw new Error("A SHA-256 content digest is required for public page evidence");
   }
+  const parsedCollectedAt = parseStrictIsoTimestamp(input.observation.collectedAt);
+  if (!parsedCollectedAt.ok) {
+    throw new Error(`Public observation timestamp is invalid: ${parsedCollectedAt.reason}`);
+  }
   return createFinding({
     id: input.id,
     category: input.category,
@@ -123,7 +128,7 @@ export function createPublicPageFinding(input: {
     evidenceClass: "PUBLIC_OBSERVATION",
     sourceName: input.sourceName,
     sourceUrl: input.observation.url,
-    observedAt: new Date(input.observation.collectedAt),
+    observedAt: new Date(parsedCollectedAt.epochMs),
     scope: "competitor",
     confidence: input.confidence ?? "low",
     limitations: input.limitations ?? ["Public page observation does not reveal private competitor advertising or analytics metrics"],

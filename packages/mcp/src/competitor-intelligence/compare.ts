@@ -1,4 +1,5 @@
-import type { Confidence, EvidenceFinding, Opportunity } from "./types.js";
+import type { Confidence, EvidenceFinding, EvidenceProvenance, Opportunity } from "./types.js";
+import { validateEvidenceProvenance } from "./provenance-integrity.js";
 
 const confidenceRank: Record<Confidence, number> = { low: 0, medium: 1, high: 2 };
 
@@ -47,9 +48,10 @@ function normalizedSourceUrl(url: string): string {
   }
 }
 
-function sourceIdentity(finding: EvidenceFinding): string {
-  const recordId = finding.provenance?.sourceRecordId?.trim();
-  if (recordId) return "record:" + finding.provenance!.sourceType + ":" + recordId;
+function sourceIdentity(finding: EvidenceFinding, normalizedProvenance?: EvidenceProvenance): string {
+  const provenance = normalizedProvenance ?? finding.provenance;
+  const recordId = provenance?.sourceRecordId?.trim();
+  if (recordId) return "record:" + provenance!.sourceType + ":" + recordId;
   if (finding.sourceUrl) return "url:" + normalizedSourceUrl(finding.sourceUrl);
   return "source:" + finding.sourceName.trim().toLowerCase() + ":" + finding.observedAt;
 }
@@ -59,8 +61,14 @@ function selectConservativeSourceRepresentatives(findings: EvidenceFinding[]): E
   for (const finding of findings) {
     const fingerprint = comparisonFingerprint(finding);
     if (!fingerprint) continue;
+    let normalizedProvenance: EvidenceProvenance | undefined;
+    if (finding.provenance !== undefined) {
+      const validation = validateEvidenceProvenance(finding);
+      if (validation.status === "INVALID") continue;
+      normalizedProvenance = validation.normalized;
+    }
     const groupKey = JSON.stringify([finding.category.trim().toLowerCase(), fingerprint]);
-    const sourceEvidenceKey = JSON.stringify([groupKey, finding.scope, sourceIdentity(finding)]);
+    const sourceEvidenceKey = JSON.stringify([groupKey, finding.scope, sourceIdentity(finding, normalizedProvenance)]);
     const existing = representatives.get(sourceEvidenceKey);
     if (
       !existing ||

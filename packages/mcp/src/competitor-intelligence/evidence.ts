@@ -1,4 +1,5 @@
-import type { EvidenceClass, EvidenceFinding, SourcePlane } from "./types.js";
+import type { ComparisonDimensions, EvidenceClass, EvidenceFinding, EvidenceProvenance, SourcePlane } from "./types.js";
+import { assertEvidenceProvenance } from "./provenance-integrity.js";
 import { normalizePublicHttpUrl } from "./url-safety.js";
 
 const UNSUPPORTED_PUBLIC_KPI = /\b(spend|budget|cpa|roas|revenue|conversion rate|bid strategy)\b/i;
@@ -30,13 +31,25 @@ export function assertEvidencePolicy(input: {
 }
 
 export function createFinding<T>(input: {
-  id: string; category: string; claim: string; value?: T; sourcePlane: SourcePlane;
-  evidenceClass: EvidenceClass; sourceName: string; sourceUrl?: string; observedAt?: Date;
+  id: string; category: string; claim: string; comparison?: ComparisonDimensions; value?: T; sourcePlane: SourcePlane;
+  evidenceClass: EvidenceClass; sourceName: string; sourceUrl?: string; observedAt?: Date; provenance?: EvidenceProvenance;
   scope: "competitor" | "customer" | "market"; confidence: "high" | "medium" | "low"; limitations?: string[];
 }): EvidenceFinding<T> {
   assertEvidencePolicy(input);
   if (input.sourceUrl) normalizePublicHttpUrl(input.sourceUrl);
-  return { ...input, observedAt: (input.observedAt ?? new Date()).toISOString(), limitations: input.limitations ?? [] };
+  const observedDate = input.observedAt ?? new Date();
+  if (!(observedDate instanceof Date) || Number.isNaN(observedDate.getTime())) {
+    throw new Error("observedAt must be a valid Date");
+  }
+  const finding: EvidenceFinding<T> = {
+    ...input,
+    observedAt: observedDate.toISOString(),
+    limitations: input.limitations ? [...input.limitations] : [],
+  };
+  if (input.provenance !== undefined) {
+    finding.provenance = assertEvidenceProvenance(finding);
+  }
+  return finding;
 }
 
 export function assertNoUnsupportedCompetitorKpiClaim(claim: string): void {
