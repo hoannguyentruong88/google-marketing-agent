@@ -504,3 +504,43 @@ describe("V1.27 duplicate-source evidence suppression", () => {
     expect(opportunity.evidenceIds).toEqual(["public-source-1", "customer-source-1"]);
   });
 });
+
+
+describe("V1.28 canonical source URL identity", () => {
+  const competitor: EvidenceFinding = {
+    id: "canonical-source-1", category: "landing-page",
+    comparison: { intent: "demo", market: "US", device: "all", dateRange: { start: "2026-12-01", end: "2026-12-20" }, measurement: "page presence" },
+    claim: "Demo page observed", sourcePlane: "PUBLIC_COMPETITOR",
+    evidenceClass: "PUBLIC_OBSERVATION", sourceName: "Competitor website",
+    sourceUrl: "https://COMPETITOR.example:443/demo#first", observedAt: "2026-12-20T08:00:00.000Z",
+    scope: "competitor", confidence: "low", limitations: ["Public page snapshot"],
+  };
+  const customer: EvidenceFinding = {
+    id: "canonical-customer-1", category: "landing-page",
+    comparison: { ...competitor.comparison! },
+    claim: "Customer page presence", sourcePlane: "CUSTOMER_GOOGLE_ACCOUNT",
+    evidenceClass: "VERIFIED", sourceName: "Customer GSC", observedAt: "2026-12-20T08:00:00.000Z",
+    scope: "customer", confidence: "medium", limitations: [],
+  };
+
+  it("suppresses URL variants that differ only by host casing, default port, or fragment", () => {
+    const repeated = {
+      ...competitor, id: "canonical-source-duplicate",
+      sourceUrl: "https://competitor.example/demo#second",
+      claim: "Same canonical page re-recorded",
+    };
+    const [opportunity] = buildOpportunityMatrix([competitor, repeated, customer]);
+    expect(opportunity.evidenceIds).toEqual(["canonical-source-1", "canonical-customer-1"]);
+  });
+
+  it("does not collapse distinct paths or query strings into one source", () => {
+    const distinct = {
+      ...competitor, id: "canonical-source-distinct",
+      sourceUrl: "https://competitor.example/demo?variant=2",
+    };
+    const [opportunity] = buildOpportunityMatrix([competitor, distinct, customer]);
+    expect(opportunity.evidenceIds).toEqual([
+      "canonical-source-1", "canonical-source-distinct", "canonical-customer-1",
+    ]);
+  });
+});
