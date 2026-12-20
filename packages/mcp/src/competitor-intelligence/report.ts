@@ -1,7 +1,7 @@
 import type { EvidenceFinding, Opportunity, ResearchRun } from "./types.js";
 const markdownText = (value: unknown) => String(value ?? "")
   .replace(/[\r\n]+/g, " ")
-  .replace(/([\\\x60*_{}\[\]()#+.!|>])/g, "\\$1");
+  .replace(/([\\\x60*_{}\[\]()#+.!|<>])/g, "\\$1");
 function csvCell(value: unknown): string {
   let text = String(value ?? "");
   if (/^[\s\u0000-\u001f]*[=+@-]/.test(text)) text = "'" + text;
