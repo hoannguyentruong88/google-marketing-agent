@@ -102,5 +102,5 @@ export function buildOpportunityMatrix(findings: EvidenceFinding[]): Opportunity
       confidence: conservativeConfidence(supportingEvidence),
     });
   }
-  return opportunities.sort((left, right) => left.title.localeCompare(right.title));
+  return opportunities.sort((left, right) =>\n    left.title.localeCompare(right.title) ||\n    left.evidenceIds.join("\\u0000").localeCompare(right.evidenceIds.join("\\u0000"))\n  );
 }
