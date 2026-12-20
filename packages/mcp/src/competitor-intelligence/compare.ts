@@ -25,13 +25,26 @@ function comparisonFingerprint(finding: EvidenceFinding): string | undefined {
   });
 }
 
+function sourceIdentity(finding: EvidenceFinding): string {
+  if (finding.provenance?.sourceRecordId) {
+    return "record:" + finding.provenance.sourceType + ":" + finding.provenance.sourceRecordId;
+  }
+  if (finding.sourceUrl) return "url:" + finding.sourceUrl.trim().toLowerCase();
+  return "source:" + finding.sourceName.trim().toLowerCase() + ":" + finding.observedAt;
+}
+
 export function buildOpportunityMatrix(findings: EvidenceFinding[]): Opportunity[] {
   const groups = new Map<string, EvidenceFinding[]>();
+  const seenSourceEvidence = new Set<string>();
   for (const finding of findings) {
     const fingerprint = comparisonFingerprint(finding);
     // Category-only or incomplete comparisons cannot establish comparability.
     if (!fingerprint) continue;
     const groupKey = JSON.stringify([finding.category.trim().toLowerCase(), fingerprint]);
+    const sourceEvidenceKey = JSON.stringify([groupKey, finding.scope, sourceIdentity(finding)]);
+    // Repeated records from the same source cannot inflate the evidence list.
+    if (seenSourceEvidence.has(sourceEvidenceKey)) continue;
+    seenSourceEvidence.add(sourceEvidenceKey);
     groups.set(groupKey, [...(groups.get(groupKey) ?? []), finding]);
   }
 
