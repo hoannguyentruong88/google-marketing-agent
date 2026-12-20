@@ -15,3 +15,4 @@ export * from "./key-registry-checkpoint.js";
 export * from "./source-collection.js";
 export * from "./network-policy.js";
 export * from "./pinned-transport.js";
+export * from "./pinned-http-client.js";
