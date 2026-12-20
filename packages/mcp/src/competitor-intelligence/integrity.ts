@@ -3,7 +3,7 @@ import type { EvidenceFinding } from "./types.js";
 
 // Canonical JSON follows JSON's treatment of undefined object fields and array slots,
 // while rejecting values that JSON cannot represent deterministically.
-function canonicalize(value: unknown, ancestors = new WeakSet<object>()): string {
+export function canonicalizeJson(value: unknown, ancestors = new WeakSet<object>()): string {
   if (value === null) return "null";
   if (typeof value === "string" || typeof value === "boolean") return JSON.stringify(value);
   if (typeof value === "number") return Number.isFinite(value) ? (Object.is(value, -0) ? "0" : String(value)) : "null";
@@ -14,21 +14,21 @@ function canonicalize(value: unknown, ancestors = new WeakSet<object>()): string
   if (ancestors.has(value)) throw new TypeError("Evidence records must not contain circular references");
   ancestors.add(value);
   try {
-    if (Array.isArray(value)) return "[" + value.map(item => canonicalize(item, ancestors)).join(",") + "]";
+    if (Array.isArray(value)) return "[" + value.map(item => canonicalizeJson(item, ancestors)).join(",") + "]";
     const prototype = Object.getPrototypeOf(value);
     if (prototype !== Object.prototype && prototype !== null) {
       throw new TypeError("Evidence records must contain only plain JSON objects");
     }
     const record = value as Record<string, unknown>;
     return "{" + Object.keys(record).filter(key => record[key] !== undefined).sort()
-      .map(key => JSON.stringify(key) + ":" + canonicalize(record[key], ancestors)).join(",") + "}";
+      .map(key => JSON.stringify(key) + ":" + canonicalizeJson(record[key], ancestors)).join(",") + "}";
   } finally {
     ancestors.delete(value);
   }
 }
 
 export function computeEvidenceRecordSha256(finding: EvidenceFinding): string {
-  const payload = "competitor-evidence-record-v1\n" + canonicalize(finding);
+  const payload = "competitor-evidence-record-v1\n" + canonicalizeJson(finding);
   return createHash("sha256").update(payload, "utf8").digest("hex");
 }
 
@@ -112,16 +112,22 @@ function manifestPayload(manifest: Omit<SignedEvidenceManifest, "signature">): s
  * Signs the evidence-set digest with an Ed25519 private key.
  * Keep the private key outside evidence records and reports.
  */
+const UNSAFE_KEY_ID_CHARS = /[\r\n\u0000-\u001f\u007f]|\\n/;
+
 export function createSignedEvidenceManifest(
   findings: EvidenceFinding[],
   keyId: string,
   privateKeyPem: string,
 ): SignedEvidenceManifest {
-  if (typeof keyId !== "string" || keyId.trim().length === 0) {
-    throw new TypeError("keyId must be a non-empty string");
+  if (typeof keyId !== "string" || keyId.trim().length === 0 || UNSAFE_KEY_ID_CHARS.test(keyId)) {
+    throw new TypeError("keyId must be a non-empty string without control or delimiter characters");
   }
   if (typeof privateKeyPem !== "string" || privateKeyPem.trim().length === 0) {
     throw new TypeError("A PEM-encoded Ed25519 private key is required");
+  }
+  const privateKey = createPrivateKey(privateKeyPem);
+  if (privateKey.asymmetricKeyType !== "ed25519") {
+    throw new TypeError("Signing private key must use Ed25519");
   }
   const evidenceSetSha256 = computeEvidenceSetSha256(findings);
   const unsigned: Omit<SignedEvidenceManifest, "signature"> = {
@@ -131,7 +137,7 @@ export function createSignedEvidenceManifest(
     evidenceCount: findings.length,
     evidenceSetSha256,
   };
-  const signature = sign(null, Buffer.from(manifestPayload(unsigned), "utf8"), createPrivateKey(privateKeyPem)).toString("base64");
+  const signature = sign(null, Buffer.from(manifestPayload(unsigned), "utf8"), privateKey).toString("base64");
   return { ...unsigned, signature };
 }
 
@@ -147,9 +153,10 @@ export function verifySignedEvidenceManifest(
 ): SignedManifestVerification {
   if (!manifest || manifest.version !== "competitor-evidence-manifest-v1" ||
       manifest.algorithm !== "Ed25519" || typeof manifest.keyId !== "string" ||
+      UNSAFE_KEY_ID_CHARS.test(manifest.keyId) ||
       !Number.isSafeInteger(manifest.evidenceCount) || manifest.evidenceCount < 0 ||
       !isSha256Digest(manifest.evidenceSetSha256) || typeof manifest.signature !== "string" ||
-      typeof expectedKeyId !== "string" || expectedKeyId.length === 0 ||
+      typeof expectedKeyId !== "string" || expectedKeyId.length === 0 || UNSAFE_KEY_ID_CHARS.test(expectedKeyId) ||
       typeof publicKeyPem !== "string" || publicKeyPem.length === 0) {
     return { status: "INVALID_INPUT", reason: "Manifest or trusted verification key input is invalid" };
   }
@@ -157,6 +164,10 @@ export function verifySignedEvidenceManifest(
     return { status: "INVALID_INPUT", reason: "Manifest keyId does not match the caller's trusted key ID" };
   }
   try {
+    const publicKey = createPublicKey(publicKeyPem);
+    if (publicKey.asymmetricKeyType !== "ed25519") {
+      return { status: "INVALID_INPUT", reason: "Trusted verification public key must use Ed25519" };
+    }
     const actualDigest = computeEvidenceSetSha256(findings);
     if (manifest.evidenceCount !== findings.length || manifest.evidenceSetSha256 !== actualDigest) {
       return { status: "SIGNATURE_MISMATCH", keyId: manifest.keyId };
@@ -165,7 +176,7 @@ export function verifySignedEvidenceManifest(
     const valid = verifySignature(
       null,
       Buffer.from(manifestPayload(unsigned), "utf8"),
-      createPublicKey(publicKeyPem),
+      publicKey,
       Buffer.from(manifest.signature, "base64"),
     );
     return valid

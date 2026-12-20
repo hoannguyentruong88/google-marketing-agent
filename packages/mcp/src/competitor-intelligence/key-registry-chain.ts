@@ -40,6 +40,8 @@ export function computeChainedSnapshotSha256(snapshot: ChainedKeyRegistrySnapsho
     .digest("hex");
 }
 
+const UNSAFE_KEY_ID_CHARS = /[\r\n\u0000-\u001f\u007f]/;
+
 export function createChainedKeyRegistrySnapshot(
   registry: TrustedEd25519Key[],
   sequence: number,
@@ -49,7 +51,7 @@ export function createChainedKeyRegistrySnapshot(
 ): ChainedKeyRegistrySnapshot {
   if (!Number.isSafeInteger(sequence) || sequence < 1 ||
       (previousSnapshotSha256 !== null && !/^[a-f0-9]{64}$/.test(previousSnapshotSha256)) ||
-      typeof signerKeyId !== "string" || signerKeyId.trim().length === 0 ||
+      typeof signerKeyId !== "string" || signerKeyId.trim().length === 0 || UNSAFE_KEY_ID_CHARS.test(signerKeyId) ||
       typeof privateKeyPem !== "string" || privateKeyPem.trim().length === 0) {
     throw new TypeError("Chained snapshot metadata is invalid");
   }
@@ -63,9 +65,13 @@ export function createChainedKeyRegistrySnapshot(
     registrySha256: computeKeyRegistrySnapshotSha256(registry),
     signerKeyId,
   };
+  const privateKey = createPrivateKey(privateKeyPem);
+  if (privateKey.asymmetricKeyType !== "ed25519") {
+    throw new TypeError("Chained snapshot signing private key must use Ed25519");
+  }
   return {
     ...unsigned,
-    signature: sign(null, Buffer.from(payload(unsigned), "utf8"), createPrivateKey(privateKeyPem)).toString("base64"),
+    signature: sign(null, Buffer.from(payload(unsigned), "utf8"), privateKey).toString("base64"),
   };
 }
 
@@ -88,6 +94,7 @@ export function verifyChainedKeyRegistrySnapshot(
       (snapshot.previousSnapshotSha256 !== null && !/^[a-f0-9]{64}$/.test(snapshot.previousSnapshotSha256)) ||
       !/^[a-f0-9]{64}$/.test(snapshot.registrySha256) ||
       typeof snapshot.signature !== "string" || typeof snapshot.signerKeyId !== "string" ||
+      UNSAFE_KEY_ID_CHARS.test(snapshot.signerKeyId) ||
       snapshot.signerKeyId !== expectedSignerKeyId ||
       typeof trustedSignerPublicKeyPem !== "string" || trustedSignerPublicKeyPem.length === 0 ||
       ((snapshot.sequence === 1) !== (snapshot.previousSnapshotSha256 === null)) ||

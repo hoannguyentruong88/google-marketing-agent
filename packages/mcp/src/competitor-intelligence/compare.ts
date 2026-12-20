@@ -1,5 +1,6 @@
 import type { Confidence, EvidenceFinding, EvidenceProvenance, Opportunity } from "./types.js";
 import { validateEvidenceProvenance } from "./provenance-integrity.js";
+import { stripTrackingParamsFromUrl } from "./change-detection.js";
 
 const confidenceRank: Record<Confidence, number> = { low: 0, medium: 1, high: 2 };
 
@@ -38,18 +39,15 @@ function comparisonFingerprint(finding: EvidenceFinding): string | undefined {
 }
 
 function normalizedSourceUrl(url: string): string {
-  try {
-    const parsed = new URL(url.trim());
-    parsed.hash = "";
-    parsed.hostname = parsed.hostname.toLowerCase();
-    return parsed.href;
-  } catch {
-    return url.trim().toLowerCase();
-  }
+  return stripTrackingParamsFromUrl(url);
 }
 
 function sourceIdentity(finding: EvidenceFinding, normalizedProvenance?: EvidenceProvenance): string {
   const provenance = normalizedProvenance ?? finding.provenance;
+  const isPublicPage = finding.sourcePlane === "PUBLIC_COMPETITOR" || provenance?.sourceType === "public_page";
+  if (isPublicPage && finding.sourceUrl?.trim()) {
+    return "url:" + normalizedSourceUrl(finding.sourceUrl);
+  }
   const recordId = provenance?.sourceRecordId?.trim();
   if (recordId) return "record:" + provenance!.sourceType + ":" + recordId;
   if (finding.sourceUrl) return "url:" + normalizedSourceUrl(finding.sourceUrl);

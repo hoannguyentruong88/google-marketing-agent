@@ -5,6 +5,7 @@ import {
   type SignedKeyLifecycleManifest,
   type KeyLifecycleManifestVerification,
 } from "./key-lifecycle-integrity.js";
+import { parseStrictIsoTimestamp } from "./provenance-integrity.js";
 
 export interface TrustedLifecycleVerificationKey {
   keyId: string;
@@ -35,7 +36,8 @@ export function verifySignedKeyLifecycleManifestWithRegistry(
   registry: TrustedLifecycleVerificationKey[],
   now: string = new Date().toISOString(),
 ): TrustedLifecycleRegistryVerification {
-  if (!Array.isArray(registry) || typeof now !== "string" || !Number.isFinite(Date.parse(now))) {
+  const parsedNow = parseStrictIsoTimestamp(now);
+  if (!Array.isArray(registry) || !parsedNow.ok) {
     return { status: "INVALID_INPUT", reason: "Trusted registry or verification time is invalid" };
   }
   if (!manifest || typeof manifest.keyId !== "string" || manifest.keyId.trim().length === 0) {
@@ -53,20 +55,19 @@ export function verifySignedKeyLifecycleManifestWithRegistry(
     return { status: "INVALID_INPUT", reason: "Trusted lifecycle key metadata is invalid" };
   }
 
-  const validFrom = Date.parse(key.validFrom);
-  const validUntil = Date.parse(key.validUntil);
-  const nowMs = Date.parse(now);
-  if (!Number.isFinite(validFrom) || !Number.isFinite(validUntil) || validFrom >= validUntil) {
+  const parsedValidFrom = parseStrictIsoTimestamp(key.validFrom);
+  const parsedValidUntil = parseStrictIsoTimestamp(key.validUntil);
+  if (!parsedValidFrom.ok || !parsedValidUntil.ok || parsedValidFrom.epochMs >= parsedValidUntil.epochMs) {
     return { status: "INVALID_INPUT", reason: "Trusted lifecycle key validity window is invalid" };
   }
   if (key.status === "REVOKED") {
-    if (key.revokedAt !== undefined && !Number.isFinite(Date.parse(key.revokedAt))) {
+    if (key.revokedAt !== undefined && !parseStrictIsoTimestamp(key.revokedAt).ok) {
       return { status: "INVALID_INPUT", reason: "Trusted lifecycle key revocation time is invalid" };
     }
     return { status: "KEY_REVOKED", keyId: key.keyId };
   }
-  if (nowMs < validFrom) return { status: "KEY_NOT_YET_VALID", keyId: key.keyId };
-  if (nowMs >= validUntil) return { status: "KEY_EXPIRED", keyId: key.keyId };
+  if (parsedNow.epochMs < parsedValidFrom.epochMs) return { status: "KEY_NOT_YET_VALID", keyId: key.keyId };
+  if (parsedNow.epochMs >= parsedValidUntil.epochMs) return { status: "KEY_EXPIRED", keyId: key.keyId };
 
   try {
     if (createPublicKey(key.publicKeyPem).asymmetricKeyType !== "ed25519") {

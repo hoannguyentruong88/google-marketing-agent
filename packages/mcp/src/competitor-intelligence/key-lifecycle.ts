@@ -1,3 +1,5 @@
+import { parseStrictIsoTimestamp } from "./provenance-integrity.js";
+
 export type KeyLifecycleAction = "REGISTERED" | "ROTATED" | "REVOKED";
 
 export interface KeyLifecycleEvent {
@@ -50,11 +52,11 @@ export function validateKeyLifecycleHistory(
     }
     eventIds.add(event.eventId);
 
-    const time = Date.parse(event.occurredAt);
-    if (!Number.isFinite(time) || time < previousTime) {
+    const parsedTime = parseStrictIsoTimestamp(event.occurredAt);
+    if (!parsedTime.ok || parsedTime.epochMs < previousTime) {
       return { status: "INVALID_HISTORY", reason: "Events must have valid, non-decreasing timestamps", eventId: event.eventId };
     }
-    previousTime = time;
+    previousTime = parsedTime.epochMs;
 
     const state = keyStates.get(event.keyId);
     if (event.action === "REGISTERED") {

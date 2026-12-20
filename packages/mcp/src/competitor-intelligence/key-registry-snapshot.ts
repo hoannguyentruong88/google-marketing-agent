@@ -1,5 +1,8 @@
 import { createHash, createPrivateKey, createPublicKey, sign, verify as verifySignature } from "node:crypto";
 import type { TrustedEd25519Key } from "./key-registry.js";
+import { parseStrictIsoTimestamp } from "./provenance-integrity.js";
+
+const UNSAFE_KEY_ID_CHARS = /[\r\n\u0000-\u001f\u007f]/;
 
 export interface SignedKeyRegistrySnapshot {
   version: "competitor-key-registry-snapshot-v1";
@@ -27,12 +30,12 @@ function canonicalRegistry(registry: TrustedEd25519Key[]): string {
     }
     if (seen.has(key.keyId)) throw new TypeError("Registry key IDs must be unique");
     seen.add(key.keyId);
-    const validFrom = Date.parse(key.validFrom);
-    const validUntil = Date.parse(key.validUntil);
-    if (!Number.isFinite(validFrom) || !Number.isFinite(validUntil) || validFrom >= validUntil) {
+    const parsedValidFrom = parseStrictIsoTimestamp(key.validFrom);
+    const parsedValidUntil = parseStrictIsoTimestamp(key.validUntil);
+    if (!parsedValidFrom.ok || !parsedValidUntil.ok || parsedValidFrom.epochMs >= parsedValidUntil.epochMs) {
       throw new TypeError("Registry key validity window is invalid");
     }
-    if (key.status === "REVOKED" && key.revokedAt !== undefined && !Number.isFinite(Date.parse(key.revokedAt))) {
+    if (key.status === "REVOKED" && key.revokedAt !== undefined && !parseStrictIsoTimestamp(key.revokedAt).ok) {
       throw new TypeError("Registry key revocation time is invalid");
     }
     try {
@@ -77,8 +80,8 @@ export function createSignedKeyRegistrySnapshot(
   signerKeyId: string,
   privateKeyPem: string,
 ): SignedKeyRegistrySnapshot {
-  if (typeof signerKeyId !== "string" || signerKeyId.trim().length === 0) {
-    throw new TypeError("signerKeyId must be a non-empty string");
+  if (typeof signerKeyId !== "string" || signerKeyId.trim().length === 0 || UNSAFE_KEY_ID_CHARS.test(signerKeyId)) {
+    throw new TypeError("signerKeyId must be a non-empty string without control or newline characters");
   }
   if (typeof privateKeyPem !== "string" || privateKeyPem.trim().length === 0) {
     throw new TypeError("A PEM-encoded Ed25519 private key is required");
@@ -90,9 +93,13 @@ export function createSignedKeyRegistrySnapshot(
     keyCount: registry.length,
     registrySha256: computeKeyRegistrySnapshotSha256(registry),
   };
+  const privateKey = createPrivateKey(privateKeyPem);
+  if (privateKey.asymmetricKeyType !== "ed25519") {
+    throw new TypeError("A PEM-encoded Ed25519 private key is required");
+  }
   return {
     ...unsigned,
-    signature: sign(null, Buffer.from(snapshotPayload(unsigned), "utf8"), createPrivateKey(privateKeyPem)).toString("base64"),
+    signature: sign(null, Buffer.from(snapshotPayload(unsigned), "utf8"), privateKey).toString("base64"),
   };
 }
 
@@ -108,10 +115,12 @@ export function verifySignedKeyRegistrySnapshot(
 ): KeyRegistrySnapshotVerification {
   if (!snapshot || snapshot.version !== "competitor-key-registry-snapshot-v1" ||
       snapshot.algorithm !== "Ed25519" || typeof snapshot.signerKeyId !== "string" ||
+      UNSAFE_KEY_ID_CHARS.test(snapshot.signerKeyId) ||
       !Number.isSafeInteger(snapshot.keyCount) || snapshot.keyCount < 0 ||
       typeof snapshot.registrySha256 !== "string" || !/^[a-f0-9]{64}$/.test(snapshot.registrySha256) ||
       typeof snapshot.signature !== "string" || typeof expectedSignerKeyId !== "string" ||
-      expectedSignerKeyId.length === 0 || typeof trustedSignerPublicKeyPem !== "string" ||
+      expectedSignerKeyId.length === 0 || UNSAFE_KEY_ID_CHARS.test(expectedSignerKeyId) ||
+      typeof trustedSignerPublicKeyPem !== "string" ||
       trustedSignerPublicKeyPem.length === 0) {
     return { status: "INVALID_INPUT", reason: "Registry snapshot or trusted signer input is invalid" };
   }

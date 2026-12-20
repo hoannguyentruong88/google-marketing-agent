@@ -1,5 +1,6 @@
 import type { EvidenceFinding, EvidenceProvenance } from "./types.js";
 import { validateEvidenceProvenance } from "./provenance-integrity.js";
+import { stripTrackingParamsFromUrl } from "./change-detection.js";
 
 export type ConsistencyStatus = "CONSISTENT" | "CONFLICT" | "SINGLE_SOURCE" | "INCOMPATIBLE";
 
@@ -62,21 +63,25 @@ function isValidDateOnly(value: string): boolean {
 }
 
 function canonicalSourceUrl(url: string): string {
-  try {
-    const parsed = new URL(url.trim());
-    parsed.hash = "";
-    parsed.hostname = parsed.hostname.toLowerCase();
-    return parsed.href;
-  } catch {
-    return url.trim().toLowerCase();
-  }
+  return stripTrackingParamsFromUrl(url);
 }
 
+/**
+ * Computes canonical source identity for duplicate suppression and source-independence counting.
+ * For public competitor pages with a sourceUrl, identity is anchored on the canonical public URL
+ * (tracking params/fragments stripped) so repeated scrapes with distinct sourceRecordId values
+ * cannot artificially inflate independentSourceCount.
+ */
 export function getCanonicalSourceIdentity(finding: EvidenceFinding): string {
+  const isPublicPage =
+    finding.sourcePlane === "PUBLIC_COMPETITOR" || finding.provenance?.sourceType === "public_page";
+  if (isPublicPage && finding.sourceUrl?.trim()) {
+    return `url:${canonicalSourceUrl(finding.sourceUrl)}`;
+  }
   if (finding.provenance?.sourceRecordId?.trim()) {
     return `record:${finding.provenance.sourceType}:${finding.provenance.sourceRecordId.trim()}`;
   }
-  if (finding.sourceUrl) {
+  if (finding.sourceUrl?.trim()) {
     return `url:${canonicalSourceUrl(finding.sourceUrl)}`;
   }
   return `source:${finding.sourcePlane}:${normalizeText(finding.sourceName)}:${finding.observedAt}`;
@@ -91,9 +96,59 @@ function resolveMeasurementDefinition(finding: EvidenceFinding): string {
   return fromComparison || fromProvenance;
 }
 
+function compareFindingValues(
+  items: EvidenceFinding[],
+  tolerance: number,
+  label: string,
+): { status: "CONSISTENT" | "CONFLICT" | "INCOMPATIBLE"; detail?: string } {
+  const withValues = items.filter(r => r.value !== undefined && r.value !== null);
+  if (withValues.length < 2) return { status: "CONSISTENT" };
+
+  const valueTypes = new Set(withValues.map(r => typeof r.value));
+  if (valueTypes.size > 1) {
+    return {
+      status: "INCOMPATIBLE",
+      detail: `${label} reported incompatible value types (${[...valueTypes].sort().join(", ")})`,
+    };
+  }
+  if (valueTypes.has("number")) {
+    const nums = withValues.map(r => r.value as number);
+    if (nums.some(n => !Number.isFinite(n))) {
+      return { status: "INCOMPATIBLE", detail: `${label} reported a non-finite numeric value.` };
+    }
+    const min = Math.min(...nums);
+    const max = Math.max(...nums);
+    const denom = Math.max(Math.abs(min), Math.abs(max), 1);
+    const relativeSpread = Math.round(((max - min) / denom) * 10_000) / 10_000;
+    if (relativeSpread > tolerance) {
+      return {
+        status: "CONFLICT",
+        detail: `${label} numeric values diverge (min=${min}, max=${max}, relativeSpread=${relativeSpread} > tolerance=${tolerance}).`,
+      };
+    }
+    return { status: "CONSISTENT" };
+  }
+  if (valueTypes.has("boolean")) {
+    return new Set(withValues.map(r => r.value as boolean)).size > 1
+      ? { status: "CONFLICT", detail: `${label} boolean observations disagree.` }
+      : { status: "CONSISTENT" };
+  }
+  if (valueTypes.has("string")) {
+    const uniqueStrings = new Set(withValues.map(r => normalizeText(r.value as string)));
+    return uniqueStrings.size > 1
+      ? { status: "CONFLICT", detail: `${label} categorical/text observations differ (${[...uniqueStrings].sort().join(" vs ")}).` }
+      : { status: "CONSISTENT" };
+  }
+  const serialized = new Set(withValues.map(r => JSON.stringify(r.value)));
+  return serialized.size > 1
+    ? { status: "CONFLICT", detail: `${label} structured values differ.` }
+    : { status: "CONSISTENT" };
+}
+
 /**
  * Compares compatible evidence across independent sources without merging incomparable periods,
- * segments, scopes, or measurement definitions. Preserves all original findings and provenance.
+ * segments, scopes, or measurement definitions. Detects both cross-source and intra-source conflicts
+ * while preserving all original findings and provenance.
  */
 export function evaluateCrossSourceConsistency(
   findings: EvidenceFinding[],
@@ -235,8 +290,32 @@ export function evaluateCrossSourceConsistency(
       limitations.push(`Detected ${sortedItems.length - independentSourceCount} duplicate record(s) from the same source identity; duplicates are preserved but not treated as independent corroboration.`);
     }
 
+    // Check intra-source conflicts across duplicate records sharing the same source identity.
+    let intraSourceIncompatible = false;
+    for (const [sid, list] of [...bySource.entries()].sort(([a], [b]) => a.localeCompare(b))) {
+      if (list.length < 2) continue;
+      const intra = compareFindingValues(list, tolerance, `Intra-source records for ${sid}`);
+      if (intra.status === "CONFLICT" && intra.detail) {
+        conflictDetails.push(intra.detail);
+      } else if (intra.status === "INCOMPATIBLE" && intra.detail) {
+        intraSourceIncompatible = true;
+        conflictDetails.push(intra.detail);
+        incompatibilities.push({
+          kind: "VALUE_TYPE_MISMATCH",
+          category: sortedItems[0].category,
+          scope: sortedItems[0].scope,
+          evidenceIds: list.map(i => i.id),
+          reason: intra.detail,
+        });
+      }
+    }
+
     let status: ConsistencyStatus;
-    if (independentSourceCount < 2) {
+    if (intraSourceIncompatible) {
+      status = "INCOMPATIBLE";
+    } else if (conflictDetails.length > 0) {
+      status = "CONFLICT";
+    } else if (independentSourceCount < 2) {
       status = "SINGLE_SOURCE";
       limitations.push("Only one independent source exists for this exact segment/period/measurement; cross-source verification is not established.");
     } else {
@@ -248,57 +327,18 @@ export function evaluateCrossSourceConsistency(
         status = "CONSISTENT";
         limitations.push("Independent sources share matching dimensions but fewer than two carry comparable scalar values; qualitative review required.");
       } else {
-        const valueTypes = new Set(withValues.map(r => typeof r.value));
-        if (valueTypes.size > 1) {
-          status = "INCOMPATIBLE";
-          conflictDetails.push(`Independent sources reported incompatible value types (${[...valueTypes].sort().join(", ")})`);
-          incompatibilities.push({
-            kind: "VALUE_TYPE_MISMATCH",
-            category: sortedItems[0].category,
-            scope: sortedItems[0].scope,
-            evidenceIds: sortedItems.map(i => i.id),
-            reason: conflictDetails[0],
-          });
-        } else if (valueTypes.has("number")) {
-          const nums = withValues.map(r => r.value as number);
-          if (nums.some(n => !Number.isFinite(n))) {
-            status = "INCOMPATIBLE";
-            conflictDetails.push("Non-finite numeric evidence value encountered.");
-          } else {
-            const min = Math.min(...nums);
-            const max = Math.max(...nums);
-            const denom = Math.max(Math.abs(min), Math.abs(max), 1);
-            const relativeSpread = Math.round(((max - min) / denom) * 10_000) / 10_000;
-            if (relativeSpread > tolerance) {
-              status = "CONFLICT";
-              conflictDetails.push(`Numeric values diverge across independent sources (min=${min}, max=${max}, relativeSpread=${relativeSpread} > tolerance=${tolerance}).`);
-            } else {
-              status = "CONSISTENT";
-            }
-          }
-        } else if (valueTypes.has("boolean")) {
-          const uniqueBools = new Set(withValues.map(r => r.value as boolean));
-          if (uniqueBools.size > 1) {
-            status = "CONFLICT";
-            conflictDetails.push("Boolean observations disagree across independent sources.");
-          } else {
-            status = "CONSISTENT";
-          }
-        } else if (valueTypes.has("string")) {
-          const uniqueStrings = new Set(withValues.map(r => normalizeText(r.value as string)));
-          if (uniqueStrings.size > 1) {
-            status = "CONFLICT";
-            conflictDetails.push(`Categorical/text observations differ across independent sources (${[...uniqueStrings].sort().join(" vs ")}).`);
-          } else {
-            status = "CONSISTENT";
-          }
-        } else {
-          const serialized = new Set(withValues.map(r => JSON.stringify(r.value)));
-          if (serialized.size > 1) {
-            status = "CONFLICT";
-            conflictDetails.push("Structured values differ across independent sources.");
-          } else {
-            status = "CONSISTENT";
+        const cross = compareFindingValues(sourceRepresentatives, tolerance, "Independent sources");
+        status = cross.status;
+        if (cross.detail) {
+          conflictDetails.push(cross.detail);
+          if (cross.status === "INCOMPATIBLE") {
+            incompatibilities.push({
+              kind: "VALUE_TYPE_MISMATCH",
+              category: sortedItems[0].category,
+              scope: sortedItems[0].scope,
+              evidenceIds: sortedItems.map(i => i.id),
+              reason: cross.detail,
+            });
           }
         }
       }

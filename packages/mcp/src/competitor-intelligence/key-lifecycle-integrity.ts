@@ -46,17 +46,23 @@ function signedPayload(manifest: Omit<SignedKeyLifecycleManifest, "signature">):
   ].join("\\n");
 }
 
+const UNSAFE_KEY_ID_CHARS = /[\r\n\u0000-\u001f\u007f]|\\n/;
+
 /** Signs a validated caller-supplied lifecycle history. Private keys remain caller-managed. */
 export function createSignedKeyLifecycleManifest(
   events: KeyLifecycleEvent[],
   keyId: string,
   privateKeyPem: string,
 ): SignedKeyLifecycleManifest {
-  if (typeof keyId !== "string" || keyId.trim().length === 0) {
-    throw new TypeError("keyId must be a non-empty string");
+  if (typeof keyId !== "string" || keyId.trim().length === 0 || UNSAFE_KEY_ID_CHARS.test(keyId)) {
+    throw new TypeError("keyId must be a non-empty string without control or delimiter characters");
   }
   if (typeof privateKeyPem !== "string" || privateKeyPem.trim().length === 0) {
     throw new TypeError("A PEM-encoded Ed25519 private key is required");
+  }
+  const privateKey = createPrivateKey(privateKeyPem);
+  if (privateKey.asymmetricKeyType !== "ed25519") {
+    throw new TypeError("Lifecycle signing private key must use Ed25519");
   }
   const unsigned: Omit<SignedKeyLifecycleManifest, "signature"> = {
     version: "competitor-key-lifecycle-manifest-v1",
@@ -65,7 +71,7 @@ export function createSignedKeyLifecycleManifest(
     eventCount: events.length,
     historySha256: computeKeyLifecycleHistorySha256(events),
   };
-  const signature = sign(null, Buffer.from(signedPayload(unsigned), "utf8"), createPrivateKey(privateKeyPem)).toString("base64");
+  const signature = sign(null, Buffer.from(signedPayload(unsigned), "utf8"), privateKey).toString("base64");
   return { ...unsigned, signature };
 }
 
@@ -78,16 +84,22 @@ export function verifySignedKeyLifecycleManifest(
 ): KeyLifecycleManifestVerification {
   if (!manifest || manifest.version !== "competitor-key-lifecycle-manifest-v1" ||
       manifest.algorithm !== "Ed25519" || typeof manifest.keyId !== "string" ||
+      UNSAFE_KEY_ID_CHARS.test(manifest.keyId) ||
       !Number.isSafeInteger(manifest.eventCount) || manifest.eventCount < 0 ||
       typeof manifest.historySha256 !== "string" || !/^[a-f0-9]{64}$/.test(manifest.historySha256) ||
       typeof manifest.signature !== "string" || typeof expectedKeyId !== "string" ||
-      expectedKeyId.length === 0 || typeof publicKeyPem !== "string" || publicKeyPem.length === 0) {
+      expectedKeyId.length === 0 || UNSAFE_KEY_ID_CHARS.test(expectedKeyId) ||
+      typeof publicKeyPem !== "string" || publicKeyPem.length === 0) {
     return { status: "INVALID_INPUT", reason: "Lifecycle manifest or trusted key input is invalid" };
   }
   if (manifest.keyId !== expectedKeyId) {
     return { status: "INVALID_INPUT", reason: "Manifest keyId does not match the caller's trusted key ID" };
   }
   try {
+    const publicKey = createPublicKey(publicKeyPem);
+    if (publicKey.asymmetricKeyType !== "ed25519") {
+      return { status: "INVALID_INPUT", reason: "Trusted lifecycle verification public key must use Ed25519" };
+    }
     const validation = validateKeyLifecycleHistory(events);
     if (validation.status !== "VALID") {
       return { status: "INVALID_INPUT", reason: "Lifecycle history is invalid" };
@@ -100,7 +112,7 @@ export function verifySignedKeyLifecycleManifest(
     const valid = verifySignature(
       null,
       Buffer.from(signedPayload(unsigned), "utf8"),
-      createPublicKey(publicKeyPem),
+      publicKey,
       Buffer.from(manifest.signature, "base64"),
     );
     return valid

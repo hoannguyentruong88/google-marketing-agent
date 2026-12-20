@@ -88,8 +88,13 @@ function validateFindings(findings: EvidenceFinding[]): EvidenceFinding[] {
         limitations: [...finding.limitations],
       });
     } else {
+      const parsedObservedAt = parseStrictIsoTimestamp(finding.observedAt);
+      if (!parsedObservedAt.ok) {
+        throw new Error(`Evidence ${finding.id} observedAt is invalid: ${parsedObservedAt.reason}`);
+      }
       normalizedFindings.push({
         ...finding,
+        observedAt: parsedObservedAt.iso,
         limitations: [...finding.limitations],
       });
     }

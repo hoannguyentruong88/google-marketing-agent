@@ -1,12 +1,18 @@
 import { createHash } from "node:crypto";
-import { normalizePublicHttpUrl } from "./url-safety.js";
+import { normalizePublicHttpUrl, PUBLIC_FETCH_LIMITS } from "./url-safety.js";
 import { parseStrictIsoTimestamp } from "./provenance-integrity.js";
+import { canonicalizeJson } from "./integrity.js";
 
 export interface PublicPageSnapshotInput {
   snapshotId: string;
   url: string;
   observedAt: string;
   html: string;
+}
+
+export interface NormalizedCtaElement {
+  text: string;
+  target: string | null;
 }
 
 export interface NormalizedPageMetadata {
@@ -17,6 +23,9 @@ export interface NormalizedPageMetadata {
   canonicalUrl: string | null;
   headings: string[];
   ctaTexts: string[];
+  ctaTargets: NormalizedCtaElement[];
+  imageAlts: string[];
+  structuredDataJsonLd: string[];
   visibleText: string;
 }
 
@@ -30,9 +39,20 @@ export interface PublicPageFingerprint {
 }
 
 export interface PageFieldChange {
-  field: "title" | "metaDescription" | "ogTitle" | "ogDescription" | "canonicalUrl" | "headings" | "ctaTexts" | "visibleText";
-  before: string | string[] | null;
-  after: string | string[] | null;
+  field:
+    | "title"
+    | "metaDescription"
+    | "ogTitle"
+    | "ogDescription"
+    | "canonicalUrl"
+    | "headings"
+    | "ctaTexts"
+    | "ctaTargets"
+    | "imageAlts"
+    | "structuredDataJsonLd"
+    | "visibleText";
+  before: unknown;
+  after: unknown;
 }
 
 export type ChangeDetectionStatus = "UNCHANGED" | "NOISE_ONLY" | "MEANINGFUL_CHANGE";
@@ -57,7 +77,7 @@ export interface CompetitorPageChangeReport {
   limitations: string[];
 }
 
-const TRACKING_QUERY_PARAMS = new Set([
+export const TRACKING_QUERY_PARAMS = new Set([
   "utm_source", "utm_medium", "utm_campaign", "utm_term", "utm_content", "utm_id",
   "gclid", "gbraid", "wbraid", "fbclid", "msclkid", "ttclid", "_ga", "_gl",
   "mc_cid", "mc_eid", "ref", "v", "ver", "version", "_t", "cb", "cachebuster", "ts", "timestamp",
@@ -104,7 +124,7 @@ function parseTagAttributes(tag: string): Record<string, string> {
   return attrs;
 }
 
-function stripTrackingParamsFromUrl(rawUrl: string): string {
+export function stripTrackingParamsFromUrl(rawUrl: string): string {
   try {
     const parsed = new URL(rawUrl);
     parsed.hash = "";
@@ -118,6 +138,26 @@ function stripTrackingParamsFromUrl(rawUrl: string): string {
     return parsed.href;
   } catch {
     return rawUrl.trim();
+  }
+}
+
+function normalizeTargetHref(rawHref: string | undefined, baseOrigin?: string): string | null {
+  if (!rawHref) return null;
+  const trimmed = rawHref.trim();
+  if (!trimmed || trimmed.startsWith("#") || /^javascript:/i.test(trimmed)) return null;
+  try {
+    const resolved = baseOrigin ? new URL(trimmed, baseOrigin) : new URL(trimmed);
+    return stripTrackingParamsFromUrl(resolved.href);
+  } catch {
+    const [pathOnly, query] = trimmed.split("?");
+    if (!query) return pathOnly;
+    const params = new URLSearchParams(query);
+    for (const key of [...params.keys()]) {
+      if (TRACKING_QUERY_PARAMS.has(key.toLowerCase())) params.delete(key);
+    }
+    params.sort();
+    const qs = params.toString();
+    return qs ? `${pathOnly}?${qs}` : pathOnly;
   }
 }
 
@@ -147,10 +187,39 @@ function extractCanonicalUrl(html: string): string | null {
   return null;
 }
 
-export function extractPublicPageMetadata(html: string): NormalizedPageMetadata {
+function extractJsonLdBlocks(html: string): string[] {
+  const withoutComments = html.replace(/<!--[\s\S]*?-->/g, " ");
+  const scriptRegex = /<script\b([^>]*)>([\s\S]*?)<\/script>/gi;
+  const blocks: string[] = [];
+  let match: RegExpExecArray | null;
+  while ((match = scriptRegex.exec(withoutComments)) !== null) {
+    const attrs = parseTagAttributes(`<script ${match[1]}>`);
+    const type = (attrs.type ?? "").toLowerCase().split(";")[0].trim();
+    if (type !== "application/ld+json") continue;
+    const rawBody = match[2].trim();
+    if (!rawBody) continue;
+    try {
+      const parsed = JSON.parse(rawBody);
+      blocks.push(canonicalizeJson(parsed));
+    } catch {
+      blocks.push(normalizeWhitespace(rawBody));
+    }
+  }
+  return [...new Set(blocks)].sort((a, b) => a.localeCompare(b));
+}
+
+export function assertHtmlByteLimit(html: string): void {
   if (typeof html !== "string") {
     throw new Error("HTML input must be a string");
   }
+  if (Buffer.byteLength(html, "utf8") > PUBLIC_FETCH_LIMITS.maxBytes) {
+    throw new Error(`HTML input exceeds maximum permitted byte limit (${PUBLIC_FETCH_LIMITS.maxBytes} bytes)`);
+  }
+}
+
+export function extractPublicPageMetadata(html: string, baseOrigin?: string): NormalizedPageMetadata {
+  assertHtmlByteLimit(html);
+  const structuredDataJsonLd = extractJsonLdBlocks(html);
   const cleanHtml = stripNoiseBlocks(html);
 
   const titleMatch = /<title\b[^>]*>([\s\S]*?)<\/title>/i.exec(cleanHtml);
@@ -170,18 +239,53 @@ export function extractPublicPageMetadata(html: string): NormalizedPageMetadata 
   }
 
   const ctaTexts: string[] = [];
-  const ctaRegex = /<(button|a)\b[^>]*>([\s\S]*?)<\/\1>/gi;
+  const ctaTargetsMap = new Map<string, NormalizedCtaElement>();
+  const ctaRegex = /<(button|a)\b([^>]*)>([\s\S]*?)<\/\1>/gi;
   let cMatch: RegExpExecArray | null;
   while ((cMatch = ctaRegex.exec(cleanHtml)) !== null) {
-    const text = stripTags(cMatch[2]);
+    const tagName = cMatch[1].toLowerCase();
+    const attrs = parseTagAttributes(`<${tagName} ${cMatch[2]}>`);
+    const text = stripTags(cMatch[3]) || normalizeWhitespace(attrs["aria-label"] ?? "");
+    const target = tagName === "a" ? normalizeTargetHref(attrs.href, baseOrigin) : null;
     if (text && text.length <= 80) {
       ctaTexts.push(text);
+      const key = `${text}\u0000${target ?? ""}`;
+      ctaTargetsMap.set(key, { text, target });
     }
+  }
+
+  // Extract <input type="submit|button" value="..."> CTA labels as well.
+  const inputRegex = /<input\b[^>]*>/gi;
+  let iMatch: RegExpExecArray | null;
+  while ((iMatch = inputRegex.exec(cleanHtml)) !== null) {
+    const attrs = parseTagAttributes(iMatch[0]);
+    const inputType = (attrs.type ?? "").toLowerCase();
+    if (inputType === "submit" || inputType === "button") {
+      const label = normalizeWhitespace(attrs.value ?? attrs["aria-label"] ?? "");
+      if (label && label.length <= 80) {
+        ctaTexts.push(label);
+        const key = `${label}\u0000`;
+        ctaTargetsMap.set(key, { text: label, target: null });
+      }
+    }
+  }
+
+  const imageAltsSet = new Set<string>();
+  const imgRegex = /<img\b[^>]*>/gi;
+  let imgMatch: RegExpExecArray | null;
+  while ((imgMatch = imgRegex.exec(cleanHtml)) !== null) {
+    const attrs = parseTagAttributes(imgMatch[0]);
+    const alt = normalizeWhitespace(attrs.alt ?? "");
+    if (alt) imageAltsSet.add(alt);
   }
 
   const bodyMatch = /<body\b[^>]*>([\s\S]*?)<\/body>/i.exec(cleanHtml);
   const bodySection = bodyMatch ? bodyMatch[1] : cleanHtml.replace(/<head\b[^>]*>[\s\S]*?<\/head>/i, " ");
   const visibleText = stripTags(bodySection);
+
+  const ctaTargets = [...ctaTargetsMap.values()].sort((a, b) =>
+    a.text.localeCompare(b.text) || (a.target ?? "").localeCompare(b.target ?? ""),
+  );
 
   return {
     title,
@@ -191,6 +295,9 @@ export function extractPublicPageMetadata(html: string): NormalizedPageMetadata 
     canonicalUrl,
     headings,
     ctaTexts: [...new Set(ctaTexts)],
+    ctaTargets,
+    imageAlts: [...imageAltsSet].sort((a, b) => a.localeCompare(b)),
+    structuredDataJsonLd,
     visibleText,
   };
 }
@@ -205,18 +312,17 @@ export function fingerprintPublicPageSnapshot(input: PublicPageSnapshotInput): P
   if (typeof input.snapshotId !== "string" || !input.snapshotId.trim()) {
     throw new Error("snapshotId must be a non-empty string");
   }
-  const normalizedUrl = stripTrackingParamsFromUrl(normalizePublicHttpUrl(input.url).href);
+  const normalizedUrlObj = normalizePublicHttpUrl(input.url);
+  const normalizedUrl = stripTrackingParamsFromUrl(normalizedUrlObj.href);
   const parsedTime = parseStrictIsoTimestamp(input.observedAt);
   if (!parsedTime.ok) {
     throw new Error(`Invalid snapshot observedAt timestamp: ${parsedTime.reason}`);
   }
-  if (typeof input.html !== "string") {
-    throw new Error("Snapshot html must be a string");
-  }
+  assertHtmlByteLimit(input.html);
 
-  const metadata = extractPublicPageMetadata(input.html);
-  const canonicalMeaningfulPayload = JSON.stringify({
-    version: "public-page-fingerprint-v1",
+  const metadata = extractPublicPageMetadata(input.html, normalizedUrlObj.origin);
+  const canonicalMeaningfulPayload = canonicalizeJson({
+    version: "public-page-fingerprint-v2",
     title: metadata.title,
     metaDescription: metadata.metaDescription,
     ogTitle: metadata.ogTitle,
@@ -224,6 +330,9 @@ export function fingerprintPublicPageSnapshot(input: PublicPageSnapshotInput): P
     canonicalUrl: metadata.canonicalUrl,
     headings: metadata.headings,
     ctaTexts: metadata.ctaTexts,
+    ctaTargets: metadata.ctaTargets,
+    imageAlts: metadata.imageAlts,
+    structuredDataJsonLd: metadata.structuredDataJsonLd,
     visibleText: metadata.visibleText,
   });
 
@@ -278,7 +387,7 @@ export function detectCompetitorPageChanges(
       changes: [],
       rationale: isExactRawMatch
         ? "Raw and meaningful content fingerprints are identical."
-        : "Raw HTML changed, but normalized title, metadata, headings, CTAs, and visible content are identical (classified as HTML/tracking noise).",
+        : "Raw HTML changed, but normalized title, metadata, headings, CTAs, targets, image alts, JSON-LD, and visible content are identical (classified as HTML/tracking noise).",
       limitations: [
         "Change detection inspects supplied public HTML snapshots only; client-side rendered changes not present in HTML are not observed.",
       ],
@@ -293,13 +402,16 @@ export function detectCompetitorPageChanges(
     "canonicalUrl",
     "headings",
     "ctaTexts",
+    "ctaTargets",
+    "imageAlts",
+    "structuredDataJsonLd",
     "visibleText",
   ];
   const changes: PageFieldChange[] = [];
   for (const field of fields) {
     const prev = before.metadata[field];
     const next = after.metadata[field];
-    if (JSON.stringify(prev) !== JSON.stringify(next)) {
+    if (canonicalizeJson(prev) !== canonicalizeJson(next)) {
       changes.push({ field, before: prev, after: next });
     }
   }

@@ -42,7 +42,7 @@ export function validatePublicSourceCollectionRequest(
   if (!request || typeof request.requestId !== "string" || request.requestId.trim().length === 0 ||
       typeof request.competitorDomain !== "string" ||
       !Array.isArray(request.urls) || request.urls.length === 0 || request.urls.length > 10 ||
-      typeof request.requestedAt !== "string" || !Number.isFinite(Date.parse(request.requestedAt)) ||
+      typeof request.requestedAt !== "string" || !parseStrictIsoTimestamp(request.requestedAt).ok ||
       !["landing_page_observation", "public_metadata"].includes(request.purpose)) {
     return { status: "INVALID", reason: "Collection request fields or limits are invalid" };
   }
@@ -77,7 +77,7 @@ export function summarizePublicSourceCollection(
   }
   const urls = new Set<string>();
   for (const item of observations) {
-    if (!item || typeof item.url !== "string" || !Number.isFinite(Date.parse(item.collectedAt)) ||
+    if (!item || typeof item.url !== "string" || !parseStrictIsoTimestamp(item.collectedAt).ok ||
         !["collected", "unavailable", "blocked"].includes(item.status)) {
       return { requestId, status: "REJECTED", observations: [], warnings: ["Observation metadata is invalid"] };
     }
