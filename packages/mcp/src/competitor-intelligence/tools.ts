@@ -31,6 +31,14 @@ const findingSchema = z.object({
     measurementDefinition: z.string().trim().min(1).max(200).optional(),
   }).optional(),
   limitations: z.array(z.string()).default([]),
+}).superRefine((finding, context) => {
+  if (finding.provenance && !finding.observedAt) {
+    context.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["observedAt"],
+      message: "observedAt is required when provenance is supplied; do not substitute the processing time for the evidence observation time",
+    });
+  }
 });
 const findingsSchema = z.array(findingSchema).max(500);
 
