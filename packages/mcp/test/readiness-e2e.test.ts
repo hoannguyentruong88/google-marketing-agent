@@ -129,10 +129,12 @@ describe("V1.56–V1.60 reporting, contracts, exports and E2E security readiness
       },
       customerLandingPage: custLp,
       publicCompetitorPages: [compLp],
+      evidenceIds: ["cust-gsc-1"],
     });
     const ga4Gaps = analyzeGa4MeasurementGaps({
       customerGa4: { propertyId: "properties/999", keyEvents: [], linkedGoogleAds: false },
       customerLandingPage: custLp,
+      evidenceIds: ["cust-gsc-1"],
     });
     const gtmObs = analyzeGtmImplementationObservations({
       customerGtm: {
@@ -143,6 +145,7 @@ describe("V1.56–V1.60 reporting, contracts, exports and E2E security readiness
         hasConsentModeConfigured: false,
       },
       publicCompetitorTracking: [compTracking],
+      evidenceIds: ["cust-gsc-1"],
     });
     const gscOpps = analyzeGscVisibilityOpportunities({
       dateRange: { start: "2026-12-01", end: "2026-12-20" },
@@ -151,6 +154,7 @@ describe("V1.56–V1.60 reporting, contracts, exports and E2E security readiness
       ],
       customerLandingPages: [custLp],
       publicCompetitorPages: [compLp],
+      evidenceIds: ["cust-gsc-1"],
     });
 
     const comparison = {

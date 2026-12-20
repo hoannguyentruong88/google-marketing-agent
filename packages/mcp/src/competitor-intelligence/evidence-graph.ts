@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import type { EvidenceFinding, Opportunity, SourcePlane } from "./types.js";
-import { computeEvidenceRecordSha256 } from "./integrity.js";
+import { canonicalizeJson, computeEvidenceRecordSha256 } from "./integrity.js";
 import { evaluateCrossSourceConsistency, getCanonicalSourceIdentity } from "./cross-source-consistency.js";
 
 export interface SourceGraphNode {
@@ -76,6 +76,13 @@ export function buildEvidenceGraph(
   if (!Array.isArray(opportunities)) throw new Error("Opportunities must be an array");
 
   const sortedFindings = [...findings].sort((a, b) => a.id.localeCompare(b.id));
+  const seenIds = new Set<string>();
+  for (const f of sortedFindings) {
+    if (seenIds.has(f.id)) {
+      throw new Error(`Duplicate finding id in evidence graph: ${f.id}`);
+    }
+    seenIds.add(f.id);
+  }
   const sourceMap = new Map<string, { node: SourceGraphNode; findings: EvidenceFinding[] }>();
   const evidenceNodes: EvidenceGraphNode[] = [];
   const edges: EvidenceGraphEdge[] = [];
@@ -190,7 +197,7 @@ export function buildEvidenceGraph(
     a.reason.localeCompare(b.reason),
   );
 
-  const graphDigestPayload = JSON.stringify({
+  const graphDigestPayload = canonicalizeJson({
     schemaVersion: "competitor-evidence-graph-v1.51",
     sources,
     evidenceNodes,

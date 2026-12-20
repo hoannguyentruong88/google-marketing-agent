@@ -171,6 +171,7 @@ describe("V1.51–V1.55 intelligence engine", () => {
     const ga4Gaps = analyzeGa4MeasurementGaps({
       customerGa4: { propertyId: "properties/1", keyEvents: [], linkedGoogleAds: false },
       customerLandingPage: custLp,
+      evidenceIds: ["ads-1"],
     });
     const gtmObs = analyzeGtmImplementationObservations({
       customerGtm: {
@@ -180,6 +181,7 @@ describe("V1.51–V1.55 intelligence engine", () => {
         hasGa4ConfigurationTag: true,
         hasConsentModeConfigured: true,
       },
+      evidenceIds: ["gsc-1"],
     });
     const opps = deduplicateAndPrioritizeOpportunities(buildOpportunityMatrix(sampleFindings), sampleFindings, {
       referenceTime: "2026-12-20T12:00:00Z",
@@ -189,6 +191,8 @@ describe("V1.51–V1.55 intelligence engine", () => {
       prioritizedOpportunities: opps,
       ga4GapReports: [ga4Gaps],
       gtmReports: [gtmObs],
+      findings: sampleFindings,
+      referenceTime: "2026-12-20T12:00:00Z",
     });
     expect(recs.some(r => r.channel === "ga4" && r.classification === "VERIFIED_ACTION" && r.priorityTier === "P1")).toBe(true);
     expect(recs.some(r => r.channel === "gtm" && r.classification === "VERIFIED_ACTION" && r.priorityTier === "P1")).toBe(true);

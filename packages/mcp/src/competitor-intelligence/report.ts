@@ -1,12 +1,17 @@
 import type { EvidenceFinding, Opportunity, ResearchRun } from "./types.js";
 import { computeEvidenceRecordSha256, computeEvidenceSetSha256 } from "./integrity.js";
 const markdownText = (value: unknown) => String(value ?? "")
-  .replace(/[\r\n]+/g, " ")
+  .replace(/[\r\n\t]+/g, " ")
+  .replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g, "")
   .replace(/([\\\x60*_{}\[\]()#+.!|<>])/g, "\\$1");
+const CSV_FORMULA_PREFIX = /^[\s\u0000-\u001f\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff]*[=+@\-|\t]/;
 function csvCell(value: unknown): string {
-  let text = String(value ?? "");
-  if (/^[\s\u0000-\u001f]*[=+@-]/.test(text)) text = "'" + text;
-  return '"' + text.replaceAll('"', '""') + '"';
+  const raw = String(value ?? "");
+  const lines = raw.split(/\r\n|\r|\n/);
+  const neutralized = lines
+    .map((line) => (CSV_FORMULA_PREFIX.test(line) ? "'" + line : line))
+    .join("\n");
+  return '"' + neutralized.replaceAll('"', '""') + '"';
 }
 export function renderMarkdownReport(run: ResearchRun, opportunities: Opportunity[] = []): string {
   const lines = [

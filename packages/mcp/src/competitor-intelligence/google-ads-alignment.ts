@@ -26,6 +26,7 @@ export interface GoogleAdsLandingAlignmentReport {
   ctaCategoryAligned: boolean;
   publicCompetitorComparisonNotes: string[];
   recommendations: string[];
+  evidenceIds?: string[];
   boundaryNotice: string;
   limitations: string[];
 }
@@ -55,6 +56,7 @@ export function analyzeGoogleAdsLandingAlignment(input: {
   customerAd: CustomerGoogleAdsCreativeInput;
   customerLandingPage: LandingPageStructureAnalysis;
   publicCompetitorPages?: LandingPageStructureAnalysis[];
+  evidenceIds?: string[];
 }): GoogleAdsLandingAlignmentReport {
   if (!input || !input.customerAd || !input.customerLandingPage) {
     throw new Error("Both customerAd and customerLandingPage are required");
@@ -126,6 +128,7 @@ export function analyzeGoogleAdsLandingAlignment(input: {
     ctaCategoryAligned,
     publicCompetitorComparisonNotes,
     recommendations,
+    ...(input.evidenceIds ? { evidenceIds: [...new Set(input.evidenceIds.filter(id => typeof id === "string" && id.trim().length > 0))].sort() } : {}),
     boundaryNotice: BOUNDARY_NOTICE,
     limitations: [
       BOUNDARY_NOTICE,

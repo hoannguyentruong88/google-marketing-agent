@@ -26,6 +26,7 @@ export interface GscVisibilityOpportunity {
 export interface GscOpportunitiesReport {
   dateRange: { start: string; end: string };
   opportunities: GscVisibilityOpportunity[];
+  evidenceIds?: string[];
   boundaryNotice: string;
   limitations: string[];
 }
@@ -50,6 +51,7 @@ export function analyzeGscVisibilityOpportunities(input: {
   publicCompetitorPages?: LandingPageStructureAnalysis[];
   minImpressions?: number;
   lowCtrThreshold?: number;
+  evidenceIds?: string[];
 }): GscOpportunitiesReport {
   if (!input || !input.dateRange || !isValidDateOnly(input.dateRange.start) || !isValidDateOnly(input.dateRange.end) || input.dateRange.start > input.dateRange.end) {
     throw new Error("A valid dateRange (YYYY-MM-DD, start <= end) is required for GSC analysis");
@@ -142,6 +144,7 @@ export function analyzeGscVisibilityOpportunities(input: {
   return {
     dateRange: { ...input.dateRange },
     opportunities,
+    ...(input.evidenceIds ? { evidenceIds: [...new Set(input.evidenceIds.filter(id => typeof id === "string" && id.trim().length > 0))].sort() } : {}),
     boundaryNotice: BOUNDARY_NOTICE,
     limitations: [
       BOUNDARY_NOTICE,

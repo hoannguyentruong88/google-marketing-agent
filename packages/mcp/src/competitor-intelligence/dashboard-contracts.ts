@@ -5,6 +5,7 @@ import type { SignificanceTier } from "./change-significance.js";
 import type { PriorityTier } from "./opportunity-prioritization.js";
 import type { RecommendationChannel, RecommendationClassification } from "./recommendations.js";
 import type { ExecutiveIntelligenceReport } from "./structured-report.js";
+import { parseStrictIsoTimestamp } from "./provenance-integrity.js";
 
 export interface DashboardTimelinePoint {
   normalizedUrl: string;
@@ -173,36 +174,194 @@ export function buildDashboardContract(
   };
 }
 
+const VALID_CONFIDENCE = new Set(["high", "medium", "low"]);
+const VALID_COVERAGE = new Set(["complete", "partial", "unknown"]);
+const VALID_FRESHNESS = new Set(["fresh", "aging", "stale", "unknown"]);
+const VALID_CONSISTENCY = new Set(["CONSISTENT", "CONFLICTS_DETECTED", "INCOMPLETE"]);
+const VALID_SCOPE = new Set(["competitor", "customer", "market"]);
+const VALID_SOURCE_PLANE = new Set([
+  "CUSTOMER_GOOGLE_ACCOUNT",
+  "PUBLIC_COMPETITOR",
+  "THIRD_PARTY_PROVIDER",
+  "USER_SUPPLIED",
+]);
+const VALID_EVIDENCE_CLASS = new Set([
+  "VERIFIED",
+  "PUBLIC_OBSERVATION",
+  "THIRD_PARTY_ESTIMATE",
+  "INFERENCE",
+  "UNKNOWN",
+]);
+const VALID_CHANNEL = new Set(["google_ads", "ga4", "gtm", "gsc", "landing_page", "cross_channel"]);
+const VALID_PRIORITY = new Set(["P1", "P2", "P3"]);
+const VALID_CLASSIFICATION = new Set(["VERIFIED_ACTION", "HYPOTHESIS_EXPERIMENT"]);
+const VALID_CHANGE_STATUS = new Set(["INITIAL", "UNCHANGED", "NOISE_ONLY", "MEANINGFUL_CHANGE"]);
+const VALID_SIGNIFICANCE = new Set(["HIGH", "MEDIUM", "LOW", "NONE"]);
+const SHA256_RE = /^[a-f0-9]{64}$/;
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+function isNonNegativeInteger(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0;
+}
+
+function isNonEmptyString(value: unknown): value is string {
+  return typeof value === "string" && value.trim().length > 0;
+}
+
 /**
  * Strictly validates a dashboard data contract at runtime before serialization or UI ingestion.
  */
 export function validateDashboardContract(contract: unknown): DashboardContractValidation {
-  if (!contract || typeof contract !== "object" || Array.isArray(contract)) {
+  if (!isPlainObject(contract)) {
     return { status: "INVALID", reason: "Dashboard contract must be a plain object" };
   }
   const c = contract as Partial<CompetitorDashboardContract>;
   if (c.schemaVersion !== "competitor-dashboard-contract-v1.58") {
     return { status: "INVALID", reason: "Unsupported dashboard contract schemaVersion" };
   }
-  if (typeof c.runId !== "string" || !c.runId.trim()) {
+  if (!isNonEmptyString(c.runId)) {
     return { status: "INVALID", reason: "Dashboard contract requires non-empty runId" };
   }
-  if (typeof c.reportSha256 !== "string" || !/^[a-f0-9]{64}$/.test(c.reportSha256)) {
+  if (typeof c.generatedAt !== "string" || !parseStrictIsoTimestamp(c.generatedAt).ok) {
+    return { status: "INVALID", reason: "Dashboard contract generatedAt must be a strict ISO 8601 timestamp" };
+  }
+  if (typeof c.referenceTime !== "string" || !parseStrictIsoTimestamp(c.referenceTime).ok) {
+    return { status: "INVALID", reason: "Dashboard contract referenceTime must be a strict ISO 8601 timestamp" };
+  }
+  if (typeof c.reportSha256 !== "string" || !SHA256_RE.test(c.reportSha256)) {
     return { status: "INVALID", reason: "Dashboard contract reportSha256 is invalid" };
   }
-  if (typeof c.evidenceSetSha256 !== "string" || !/^[a-f0-9]{64}$/.test(c.evidenceSetSha256)) {
+  if (typeof c.evidenceSetSha256 !== "string" || !SHA256_RE.test(c.evidenceSetSha256)) {
     return { status: "INVALID", reason: "Dashboard contract evidenceSetSha256 is invalid" };
   }
-  if (!c.kpis || typeof c.kpis !== "object") {
-    return { status: "INVALID", reason: "Dashboard contract requires kpis object" };
+  if (!isPlainObject(c.kpis)) {
+    return { status: "INVALID", reason: "Dashboard contract requires kpis plain object" };
   }
-  if (c.kpis.coverageScore !== null && (typeof c.kpis.coverageScore !== "number" || c.kpis.coverageScore < 0 || c.kpis.coverageScore > 1)) {
-    return { status: "INVALID", reason: "Dashboard contract coverageScore must be null or a number in [0, 1]" };
+  const k = c.kpis as Record<string, unknown>;
+  const countFields = [
+    "verifiedObservationCount",
+    "publicObservationCount",
+    "thirdPartyEstimateCount",
+    "hypothesisCount",
+    "unknownCount",
+    "independentSourceCount",
+    "suppressedDuplicateCount",
+    "p1RecommendationCount",
+    "totalRecommendationCount",
+    "highSignificanceChangeCount",
+  ];
+  for (const field of countFields) {
+    if (!isNonNegativeInteger(k[field])) {
+      return { status: "INVALID", reason: `Dashboard contract kpis.${field} must be a non-negative integer` };
+    }
+  }
+  if (!VALID_CONFIDENCE.has(String(k.calibratedConfidence))) {
+    return { status: "INVALID", reason: "Dashboard contract kpis.calibratedConfidence is invalid" };
+  }
+  if (!VALID_COVERAGE.has(String(k.coverageStatus))) {
+    return { status: "INVALID", reason: "Dashboard contract kpis.coverageStatus is invalid" };
+  }
+  if (
+    k.coverageScore !== null &&
+    (typeof k.coverageScore !== "number" || !Number.isFinite(k.coverageScore) || k.coverageScore < 0 || k.coverageScore > 1)
+  ) {
+    return { status: "INVALID", reason: "Dashboard contract coverageScore must be null or a finite number in [0, 1]" };
+  }
+  if (!VALID_FRESHNESS.has(String(k.freshnessStatus))) {
+    return { status: "INVALID", reason: "Dashboard contract kpis.freshnessStatus is invalid" };
+  }
+  if (!VALID_CONSISTENCY.has(String(k.consistencyStatus))) {
+    return { status: "INVALID", reason: "Dashboard contract kpis.consistencyStatus is invalid" };
   }
   if (!Array.isArray(c.evidenceTable) || !Array.isArray(c.recommendationCards) || !Array.isArray(c.timelineSeries)) {
     return { status: "INVALID", reason: "Dashboard contract requires evidenceTable, recommendationCards, and timelineSeries arrays" };
   }
-  if (typeof c.guardrailBanner !== "string" || !c.guardrailBanner.trim()) {
+  if (!Array.isArray(c.changeSignificanceSummary)) {
+    return { status: "INVALID", reason: "Dashboard contract requires changeSignificanceSummary array" };
+  }
+  if (!Array.isArray(c.limitations) || c.limitations.some((l) => typeof l !== "string")) {
+    return { status: "INVALID", reason: "Dashboard contract limitations must be an array of strings" };
+  }
+
+  for (let i = 0; i < c.evidenceTable.length; i++) {
+    const row = c.evidenceTable[i] as unknown;
+    if (!isPlainObject(row)) {
+      return { status: "INVALID", reason: `Dashboard contract evidenceTable[${i}] must be a plain object` };
+    }
+    if (
+      !isNonEmptyString(row.id) ||
+      !isNonEmptyString(row.category) ||
+      !VALID_SCOPE.has(String(row.scope)) ||
+      !VALID_SOURCE_PLANE.has(String(row.sourcePlane)) ||
+      !VALID_EVIDENCE_CLASS.has(String(row.evidenceClass)) ||
+      !isNonEmptyString(row.sourceName) ||
+      typeof row.observedAt !== "string" || !parseStrictIsoTimestamp(row.observedAt).ok ||
+      !VALID_CONFIDENCE.has(String(row.confidence)) ||
+      !VALID_COVERAGE.has(String(row.coverageStatus)) ||
+      typeof row.recordSha256 !== "string" || !SHA256_RE.test(row.recordSha256)
+    ) {
+      return { status: "INVALID", reason: `Dashboard contract evidenceTable[${i}] has invalid fields` };
+    }
+  }
+
+  for (let i = 0; i < c.recommendationCards.length; i++) {
+    const card = c.recommendationCards[i] as unknown;
+    if (!isPlainObject(card)) {
+      return { status: "INVALID", reason: `Dashboard contract recommendationCards[${i}] must be a plain object` };
+    }
+    if (
+      !isNonEmptyString(card.id) ||
+      !VALID_CHANNEL.has(String(card.channel)) ||
+      !VALID_PRIORITY.has(String(card.priorityTier)) ||
+      !VALID_CLASSIFICATION.has(String(card.classification)) ||
+      !isNonEmptyString(card.title) ||
+      !VALID_CONFIDENCE.has(String(card.confidence)) ||
+      !isNonNegativeInteger(card.evidenceCount) ||
+      !isNonEmptyString(card.validationStep)
+    ) {
+      return { status: "INVALID", reason: `Dashboard contract recommendationCards[${i}] has invalid fields` };
+    }
+  }
+
+  for (let i = 0; i < c.timelineSeries.length; i++) {
+    const point = c.timelineSeries[i] as unknown;
+    if (!isPlainObject(point)) {
+      return { status: "INVALID", reason: `Dashboard contract timelineSeries[${i}] must be a plain object` };
+    }
+    if (
+      !isNonEmptyString(point.normalizedUrl) ||
+      !isNonEmptyString(point.snapshotId) ||
+      typeof point.observedAt !== "string" || !parseStrictIsoTimestamp(point.observedAt).ok ||
+      !VALID_CHANGE_STATUS.has(String(point.changeStatus)) ||
+      typeof point.meaningfulContentSha256 !== "string" || !SHA256_RE.test(point.meaningfulContentSha256)
+    ) {
+      return { status: "INVALID", reason: `Dashboard contract timelineSeries[${i}] has invalid fields` };
+    }
+  }
+
+  for (let i = 0; i < c.changeSignificanceSummary.length; i++) {
+    const item = c.changeSignificanceSummary[i] as unknown;
+    if (!isPlainObject(item)) {
+      return { status: "INVALID", reason: `Dashboard contract changeSignificanceSummary[${i}] must be a plain object` };
+    }
+    if (
+      !isNonEmptyString(item.normalizedUrl) ||
+      !VALID_SIGNIFICANCE.has(String(item.significanceTier)) ||
+      typeof item.significanceScore !== "number" ||
+      !Number.isFinite(item.significanceScore) ||
+      item.significanceScore < 0 ||
+      item.significanceScore > 100
+    ) {
+      return { status: "INVALID", reason: `Dashboard contract changeSignificanceSummary[${i}] has invalid fields` };
+    }
+  }
+
+  if (!isNonEmptyString(c.guardrailBanner)) {
     return { status: "INVALID", reason: "Dashboard contract requires explicit guardrailBanner" };
   }
   return { status: "VALID" };

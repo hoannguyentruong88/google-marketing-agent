@@ -219,7 +219,8 @@ export function buildCompetitorIntelligenceReport(
 
 function escapeMd(value: unknown): string {
   return String(value ?? "")
-    .replace(/[\r\n]+/g, " ")
+    .replace(/[\r\n\t]+/g, " ")
+    .replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g, "")
     .replace(/([\\`*_{}\[\]()#+.!|<>])/g, "\\$1");
 }
 

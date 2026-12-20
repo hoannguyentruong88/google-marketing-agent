@@ -26,6 +26,7 @@ export interface Ga4MeasurementGapReport {
   propertyId: string;
   customerLandingPageUrl: string;
   gaps: Ga4MeasurementGap[];
+  evidenceIds?: string[];
   boundaryNotice: string;
   limitations: string[];
 }
@@ -42,6 +43,7 @@ const LEAD_EVENT_PATTERN = /(generate_lead|lead|demo|submit|form_submit|sign_up|
 export function analyzeGa4MeasurementGaps(input: {
   customerGa4: CustomerGa4ConfigInput;
   customerLandingPage: LandingPageStructureAnalysis;
+  evidenceIds?: string[];
 }): Ga4MeasurementGapReport {
   if (!input || !input.customerGa4 || !input.customerLandingPage) {
     throw new Error("Both customerGa4 and customerLandingPage are required");
@@ -108,6 +110,7 @@ export function analyzeGa4MeasurementGaps(input: {
     propertyId: ga4.propertyId.trim(),
     customerLandingPageUrl: input.customerLandingPage.normalizedUrl,
     gaps,
+    ...(input.evidenceIds ? { evidenceIds: [...new Set(input.evidenceIds.filter(id => typeof id === "string" && id.trim().length > 0))].sort() } : {}),
     boundaryNotice: BOUNDARY_NOTICE,
     limitations: [
       BOUNDARY_NOTICE,

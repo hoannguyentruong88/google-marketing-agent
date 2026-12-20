@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import type { CompetitorInput, EvidenceFinding } from "./types.js";
 import { assertEvidencePolicy } from "./evidence.js";
+import { canonicalizeJson } from "./integrity.js";
 import { normalizeFindingProvenance } from "./provenance-integrity.js";
 import {
   buildCompetitorIntelligenceReport,
@@ -145,6 +146,9 @@ export function buildExecutiveIntelligenceReport(
     ga4GapReports,
     gtmReports,
     gscReports,
+    findings: normalizedFindings,
+    referenceTime: coreReport.referenceTime,
+    freshnessPolicies: input.freshnessPolicies,
   });
 
   const limitations = [...new Set([
@@ -190,7 +194,7 @@ export function buildExecutiveIntelligenceReport(
   };
 
   const reportSha256 = createHash("sha256")
-    .update(JSON.stringify(unsignedBody), "utf8")
+    .update(canonicalizeJson(unsignedBody), "utf8")
     .digest("hex");
 
   return {

@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import type { EvidenceFinding } from "./types.js";
-import { computeEvidenceRecordSha256 } from "./integrity.js";
+import { canonicalizeJson, computeEvidenceRecordSha256 } from "./integrity.js";
 import type { ExplainableRecommendation } from "./recommendations.js";
 
 export interface ResolvedEvidenceLink {
@@ -24,6 +24,7 @@ export interface EvidenceLinkedRecommendationPackage {
   verifiedCustomerActions: EvidenceLinkedRecommendationItem[];
   competitiveHypotheses: EvidenceLinkedRecommendationItem[];
   unresolvedEvidenceLinkCount: number;
+  unbackedVerifiedActionCount: number;
   limitations: string[];
 }
 
@@ -41,6 +42,7 @@ export function buildRecommendationPackage(
 
   const findingMap = new Map(findings.map(f => [f.id, f]));
   let unresolvedEvidenceLinkCount = 0;
+  let unbackedVerifiedActionCount = 0;
 
   const items: EvidenceLinkedRecommendationItem[] = recommendations.map((recommendation) => {
     const resolvedEvidence: ResolvedEvidenceLink[] = [];
@@ -69,6 +71,20 @@ export function buildRecommendationPackage(
       );
     }
 
+    if (recommendation.classification === "VERIFIED_ACTION") {
+      const hasVerifiedLink = resolvedEvidence.some(
+        ev => ev.evidenceClass === "VERIFIED" && ev.sourcePlane === "CUSTOMER_GOOGLE_ACCOUNT",
+      );
+      if (!hasVerifiedLink) {
+        unbackedVerifiedActionCount++;
+        if (options.failOnUnresolvedEvidence) {
+          throw new Error(
+            `VERIFIED_ACTION recommendation ${recommendation.id} must link to at least one resolved VERIFIED customer finding`,
+          );
+        }
+      }
+    }
+
     return {
       recommendation,
       resolvedEvidence,
@@ -81,6 +97,7 @@ export function buildRecommendationPackage(
 
   const limitations = [...new Set([
     ...(unresolvedEvidenceLinkCount > 0 ? [`${unresolvedEvidenceLinkCount} evidence link(s) could not be resolved to supplied findings`] : []),
+    ...(unbackedVerifiedActionCount > 0 ? [`${unbackedVerifiedActionCount} VERIFIED_ACTION item(s) lack a resolved VERIFIED customer evidence link`] : []),
     "Verified actions apply to authorized customer Google accounts only; competitive hypotheses require controlled testing before attributing business impact.",
     ...recommendations.flatMap(r => r.limitations),
   ])];
@@ -90,11 +107,12 @@ export function buildRecommendationPackage(
     verifiedCustomerActions,
     competitiveHypotheses,
     unresolvedEvidenceLinkCount,
+    unbackedVerifiedActionCount,
     limitations,
   };
 
   return {
     ...unsigned,
-    packageSha256: createHash("sha256").update(JSON.stringify(unsigned), "utf8").digest("hex"),
+    packageSha256: createHash("sha256").update(canonicalizeJson(unsigned), "utf8").digest("hex"),
   };
 }

@@ -27,6 +27,7 @@ export interface GtmImplementationObservationReport {
   customerContainerId: string;
   findings: GtmObservationFinding[];
   competitorPublicVendorsObserved: string[];
+  evidenceIds?: string[];
   boundaryNotice: string;
   limitations: string[];
 }
@@ -40,6 +41,7 @@ const BOUNDARY_NOTICE =
 export function analyzeGtmImplementationObservations(input: {
   customerGtm: CustomerGtmContainerInput;
   publicCompetitorTracking?: PublicTrackingObservationReport[];
+  evidenceIds?: string[];
 }): GtmImplementationObservationReport {
   if (!input || !input.customerGtm) {
     throw new Error("customerGtm configuration is required");
@@ -108,6 +110,7 @@ export function analyzeGtmImplementationObservations(input: {
     customerContainerId: gtm.containerId.trim(),
     findings,
     competitorPublicVendorsObserved: sortedCompetitorVendors,
+    ...(input.evidenceIds ? { evidenceIds: [...new Set(input.evidenceIds.filter(id => typeof id === "string" && id.trim().length > 0))].sort() } : {}),
     boundaryNotice: BOUNDARY_NOTICE,
     limitations: [
       BOUNDARY_NOTICE,
