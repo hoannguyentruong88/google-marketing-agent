@@ -21,6 +21,27 @@ const findingSchema = z.object({
 });
 const findingsSchema = z.array(findingSchema).max(500);
 
+function validateFindings(findings: EvidenceFinding[]): void {
+  for (const finding of findings) {
+    if (finding.scope === "competitor" && finding.sourcePlane === "CUSTOMER_GOOGLE_ACCOUNT") {
+      throw new Error("Customer account data cannot be competitor-scoped");
+    }
+    if (finding.scope === "customer" && finding.sourcePlane === "PUBLIC_COMPETITOR") {
+      throw new Error("Public competitor data cannot be customer-scoped");
+    }
+    if (finding.evidenceClass === "THIRD_PARTY_ESTIMATE" && finding.sourcePlane !== "THIRD_PARTY_PROVIDER") {
+      throw new Error("Third-party estimates require THIRD_PARTY_PROVIDER");
+    }
+    if (finding.sourceUrl && !["http:", "https:"].includes(new URL(finding.sourceUrl).protocol)) {
+      throw new Error("Evidence URLs must use HTTP(S)");
+    }
+    if (finding.scope === "competitor" && finding.sourcePlane === "PUBLIC_COMPETITOR" &&
+      new RegExp("\\b(spend|budget|cpa|roas|revenue|conversion rate|bid strategy)\\b", "i").test(finding.claim)) {
+      throw new Error("Public observations cannot substantiate competitor financial or performance KPIs");
+    }
+  }
+}
+
 export function registerCompetitorIntelligenceTools(tool: Tool) {
   tool("competitor_research", "Prepare and validate a public competitor research scope. This tool does not crawl websites or access competitor Google accounts; use the competitor-intelligence skill for source research.", {
     competitors: z.array(competitorSchema).min(1).max(5),
@@ -56,15 +77,7 @@ export function registerCompetitorIntelligenceTools(tool: Tool) {
       observedAt: finding.observedAt ?? new Date().toISOString(),
       limitations: finding.limitations ?? [],
     }));
-    for (const finding of findings) {
-      if (finding.scope === "competitor" && finding.sourcePlane === "CUSTOMER_GOOGLE_ACCOUNT") throw new Error("Customer account data cannot be competitor-scoped");
-      if (finding.scope === "customer" && finding.sourcePlane === "PUBLIC_COMPETITOR") throw new Error("Public competitor data cannot be customer-scoped");
-      if (finding.evidenceClass === "THIRD_PARTY_ESTIMATE" && finding.sourcePlane !== "THIRD_PARTY_PROVIDER") throw new Error("Third-party estimates require THIRD_PARTY_PROVIDER");
-      if (finding.sourceUrl && !["http:", "https:"].includes(new URL(finding.sourceUrl).protocol)) throw new Error("Evidence URLs must use HTTP(S)");
-      if (finding.scope === "competitor" && finding.sourcePlane === "PUBLIC_COMPETITOR" && new RegExp("\\b(spend|budget|cpa|roas|revenue|conversion rate|bid strategy)\\b", "i").test(finding.claim)) {
-        throw new Error("Public observations cannot substantiate competitor financial or performance KPIs");
-      }
-    }
+    validateFindings(findings);
     return text(JSON.stringify({ findings: findings.length, opportunities: buildOpportunityMatrix(findings) }, null, 2));
   }, { noAccount: true });
 
@@ -75,6 +88,7 @@ export function registerCompetitorIntelligenceTools(tool: Tool) {
     format: z.enum(["markdown","csv"]).default("markdown"),
   }, async (args) => {
     const findings = args.findings as EvidenceFinding[];
+    validateFindings(findings);
     const run: ResearchRun = {
       id: `ci-${Date.now()}`, createdAt: new Date().toISOString(),
       competitors: args.competitors.map(c => ({ ...c, domain: normalizePublicHttpUrl(c.domain).hostname })),
