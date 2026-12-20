@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { registerCompetitorIntelligenceTools } from "../src/competitor-intelligence/tools.js";
+import { AccountStore } from "../src/core/context.js";
+import { registerAll } from "../src/server.js";
 import { fakeServer } from "./fakes.js";
 import {
   assertNoUnsupportedCompetitorKpiClaim, buildOpportunityMatrix, createFinding,
@@ -84,7 +85,7 @@ describe("opportunity matrix and reports", () => {
 
 describe("MCP report input guardrails", () => {
   const server = fakeServer();
-  registerCompetitorIntelligenceTools(server as any);
+  registerAll(server as any, new AccountStore({ config: { accounts: {} }, credentials: { clientId: "i", clientSecret: "s", refreshToken: "r" } }));
 
   it("rejects private or local evidence source URLs in reports", async () => {
     await expect(server.tools.competitor_report.handler({
