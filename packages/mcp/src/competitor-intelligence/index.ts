@@ -39,3 +39,7 @@ export * from "./historical-snapshots.js";
 export * from "./change-significance.js";
 export * from "./opportunity-dedup.js";
 export * from "./recommendations.js";
+export * from "./structured-report.js";
+export * from "./recommendation-package.js";
+export * from "./dashboard-contracts.js";
+export * from "./report-exports.js";
