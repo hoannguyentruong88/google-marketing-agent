@@ -4,7 +4,7 @@ import { registerAll } from "../src/server.js";
 import { fakeServer } from "./fakes.js";
 import {
   assertNoUnsupportedCompetitorKpiClaim, buildOpportunityMatrix, createFinding,
-  findingsToCsv, normalizePublicHttpUrl, renderMarkdownReport,
+  findingsToCsv, normalizePublicHttpUrl, renderMarkdownReport, computeEvidenceRecordSha256,
   type EvidenceFinding, type ResearchRun,
 } from "../src/competitor-intelligence/index.js";
 
@@ -264,4 +264,44 @@ describe("V1.4 source coverage and evidence integrity", () => {
     });
     expect(result.content[0].text).toContain('"findings": 1');
   });
+});
+
+
+describe("V1.6 deterministic evidence record integrity", () => {
+  const finding: EvidenceFinding = {
+    id: "hash-1", category: "landing-page", claim: "Observed page",
+    sourcePlane: "PUBLIC_COMPETITOR", evidenceClass: "PUBLIC_OBSERVATION",
+    sourceName: "Public page", sourceUrl: "https://competitor.example/page",
+    observedAt: "2026-12-20T00:00:00.000Z", scope: "competitor",
+    confidence: "medium", limitations: ["Snapshot only"],
+  };
+  it("produces the same SHA-256 when object key insertion order differs", () => {
+    const reordered = Object.fromEntries(Object.entries(finding).reverse()) as unknown as EvidenceFinding;
+    expect(computeEvidenceRecordSha256(finding)).toBe(computeEvidenceRecordSha256(reordered));
+  });
+  it("changes the checksum when evidence content changes", () => {
+    expect(computeEvidenceRecordSha256(finding)).not.toBe(
+      computeEvidenceRecordSha256({ ...finding, claim: "Changed claim" }),
+    );
+  });
+  it("exports the record checksum in Markdown and CSV", () => {
+    const digest = computeEvidenceRecordSha256(finding);
+    const run: ResearchRun = { id: "hash-run", createdAt: "2026-12-20T00:00:00.000Z", competitors: [], findings: [finding], warnings: [], unavailableSources: [] };
+    expect(renderMarkdownReport(run)).toContain(digest);
+    expect(findingsToCsv([finding])).toContain(digest);
+  });
+  it("canonicalizes undefined array slots like JSON null values", () => {
+    const withUndefined = { ...finding, value: [undefined] };
+    const withNull = { ...finding, value: [null] };
+    expect(computeEvidenceRecordSha256(withUndefined)).toBe(computeEvidenceRecordSha256(withNull));
+  });
+  it("rejects non-JSON values instead of producing ambiguous checksums", () => {
+    expect(() => computeEvidenceRecordSha256({ ...finding, value: 1n })).toThrow("JSON-compatible");
+  });
+  it("rejects circular evidence values", () => {
+    const circular: { self?: unknown } = {};
+    circular.self = circular;
+    expect(() => computeEvidenceRecordSha256({ ...finding, value: circular })).toThrow("circular references");
+  });
+
 });
