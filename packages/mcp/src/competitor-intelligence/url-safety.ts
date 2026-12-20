@@ -15,7 +15,7 @@ function isBlockedIpv6(host: string): boolean {
 /** Parsing/hostname guard only. A future HTTP transport must validate DNS answers and every redirect hop. */
 export function normalizePublicHttpUrl(input: string): URL {
   let url: URL;
-  try { url = new URL(input.includes("://") ? input : \`https://\${input}\`); } catch { throw new Error("Invalid URL"); }
+  try { url = new URL(input.includes("://") ? input : "https://" + input); } catch { throw new Error("Invalid URL"); }
   if (url.protocol !== "http:" && url.protocol !== "https:") throw new Error("Only http and https URLs are allowed");
   if (url.username || url.password) throw new Error("Credentials in URLs are not allowed");
   if (url.port && !["80","443"].includes(url.port)) throw new Error("Non-standard ports are not allowed");
