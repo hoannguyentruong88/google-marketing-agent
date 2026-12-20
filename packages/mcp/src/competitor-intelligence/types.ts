@@ -1,8 +1,12 @@
 export type EvidenceClass = "VERIFIED" | "PUBLIC_OBSERVATION" | "THIRD_PARTY_ESTIMATE" | "INFERENCE" | "UNKNOWN";
 export type SourcePlane = "PUBLIC_COMPETITOR" | "CUSTOMER_GOOGLE_ACCOUNT" | "THIRD_PARTY_PROVIDER" | "USER_SUPPLIED";
 export type Confidence = "high" | "medium" | "low";
+export interface ComparisonDimensions {
+  intent: string; market: string; device: "desktop" | "mobile" | "tablet" | "all";
+  dateRange: { start: string; end: string }; measurement: string;
+}
 export interface EvidenceFinding<T = unknown> {
-  id: string; category: string; claim: string; comparisonKey?: string; value?: T; sourcePlane: SourcePlane;
+  id: string; category: string; claim: string; comparison?: ComparisonDimensions; value?: T; sourcePlane: SourcePlane;
   evidenceClass: EvidenceClass; sourceName: string; sourceUrl?: string; observedAt: string;
   scope: "competitor" | "customer" | "market"; confidence: Confidence; limitations: string[];
 }
