@@ -27,21 +27,58 @@ function canonicalize(value: unknown, ancestors = new WeakSet<object>()): string
   }
 }
 
-/**
- * Computes a reproducible checksum of the supplied evidence record.
- * This detects record changes; it does not authenticate the source or validate its claims.
- */
 export function computeEvidenceRecordSha256(finding: EvidenceFinding): string {
   const payload = "competitor-evidence-record-v1\n" + canonicalize(finding);
   return createHash("sha256").update(payload, "utf8").digest("hex");
 }
 
-/**
- * Computes an order-sensitive checksum for an evidence set.
- * It detects changes to membership, order, or any included record; it does not authenticate sources.
- */
 export function computeEvidenceSetSha256(findings: EvidenceFinding[]): string {
   const recordDigests = findings.map(computeEvidenceRecordSha256);
   const payload = "competitor-evidence-set-v1\\n" + JSON.stringify(recordDigests);
   return createHash("sha256").update(payload, "utf8").digest("hex");
+}
+
+export type EvidenceIntegrityVerification =
+  | { status: "MATCH"; actualDigest: string }
+  | { status: "MISMATCH"; actualDigest: string }
+  | { status: "INVALID_INPUT"; reason: string };
+
+function isSha256Digest(value: unknown): value is string {
+  return typeof value === "string" && /^[a-fA-F0-9]{64}$/.test(value);
+}
+
+/** Verifies a record against a previously trusted SHA-256 digest. */
+export function verifyEvidenceRecordSha256(
+  finding: EvidenceFinding,
+  expectedDigest: string,
+): EvidenceIntegrityVerification {
+  if (!isSha256Digest(expectedDigest)) {
+    return { status: "INVALID_INPUT", reason: "Expected digest must be a 64-character hexadecimal SHA-256 value" };
+  }
+  try {
+    const actualDigest = computeEvidenceRecordSha256(finding);
+    return actualDigest === expectedDigest.toLowerCase()
+      ? { status: "MATCH", actualDigest }
+      : { status: "MISMATCH", actualDigest };
+  } catch (error) {
+    return { status: "INVALID_INPUT", reason: error instanceof Error ? error.message : "Evidence record is invalid" };
+  }
+}
+
+/** Verifies an ordered evidence set against a previously trusted SHA-256 digest. */
+export function verifyEvidenceSetSha256(
+  findings: EvidenceFinding[],
+  expectedDigest: string,
+): EvidenceIntegrityVerification {
+  if (!isSha256Digest(expectedDigest)) {
+    return { status: "INVALID_INPUT", reason: "Expected digest must be a 64-character hexadecimal SHA-256 value" };
+  }
+  try {
+    const actualDigest = computeEvidenceSetSha256(findings);
+    return actualDigest === expectedDigest.toLowerCase()
+      ? { status: "MATCH", actualDigest }
+      : { status: "MISMATCH", actualDigest };
+  } catch (error) {
+    return { status: "INVALID_INPUT", reason: error instanceof Error ? error.message : "Evidence set is invalid" };
+  }
 }
