@@ -12,7 +12,7 @@ function normalizeSocketAddress(address: string | undefined): string {
   const mapped = /^::ffff:(.+)$/i.exec(address);
   if (!mapped) return address;
   const ipv4 = mapped[1];
-  if (/^(?:\\d{1,3}\\.){3}\\d{1,3}$/.test(ipv4)) return ipv4;
+  if (/^(?:\d{1,3}\.){3}\d{1,3}$/.test(ipv4)) return ipv4;
   const hex = /^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i.exec(ipv4);
   if (!hex) return address;
   const value = (Number.parseInt(hex[1], 16) * 0x10000) + Number.parseInt(hex[2], 16);
