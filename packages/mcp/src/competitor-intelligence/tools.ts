@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type { Tool } from "../core/tool.js";
 import { text } from "../core/tool.js";
+import { assertEvidencePolicy } from "./evidence.js";
 import { buildOpportunityMatrix } from "./compare.js";
 import { renderMarkdownReport, findingsToCsv } from "./report.js";
 import { normalizePublicHttpUrl } from "./url-safety.js";
@@ -37,26 +38,8 @@ function validateFindings(findings: EvidenceFinding[]): void {
   for (const finding of findings) {
     if (ids.has(finding.id)) throw new Error(`Duplicate evidence finding id: ${finding.id}`);
     ids.add(finding.id);
-    if (finding.sourcePlane === "CUSTOMER_GOOGLE_ACCOUNT" && finding.scope !== "customer") {
-      throw new Error("Customer Google account evidence must use customer scope");
-    }
-    if (finding.sourcePlane === "PUBLIC_COMPETITOR" && finding.scope !== "competitor") {
-      throw new Error("Public competitor evidence must use competitor scope");
-    }
-    if (finding.scope === "competitor" && finding.sourcePlane === "CUSTOMER_GOOGLE_ACCOUNT") {
-      throw new Error("Customer account data cannot be competitor-scoped");
-    }
-    if (finding.scope === "customer" && finding.sourcePlane === "PUBLIC_COMPETITOR") {
-      throw new Error("Public competitor data cannot be customer-scoped");
-    }
-    if (finding.evidenceClass === "THIRD_PARTY_ESTIMATE" && finding.sourcePlane !== "THIRD_PARTY_PROVIDER") {
-      throw new Error("Third-party estimates require THIRD_PARTY_PROVIDER");
-    }
+    assertEvidencePolicy(finding);
     if (finding.sourceUrl) normalizePublicHttpUrl(finding.sourceUrl);
-    if (finding.scope === "competitor" && finding.sourcePlane === "PUBLIC_COMPETITOR" &&
-      new RegExp("\\b(spend|budget|cpa|roas|revenue|conversion rate|bid strategy)\\b", "i").test(finding.claim)) {
-      throw new Error("Public observations cannot substantiate competitor financial or performance KPIs");
-    }
   }
 }
 
