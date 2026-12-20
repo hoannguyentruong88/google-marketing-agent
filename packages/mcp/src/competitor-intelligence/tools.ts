@@ -33,7 +33,16 @@ function normalizeCompetitor(c: { domain: string; label?: string; landingPages?:
 }
 
 function validateFindings(findings: EvidenceFinding[]): void {
+  const ids = new Set<string>();
   for (const finding of findings) {
+    if (ids.has(finding.id)) throw new Error(`Duplicate evidence finding id: ${finding.id}`);
+    ids.add(finding.id);
+    if (finding.sourcePlane === "CUSTOMER_GOOGLE_ACCOUNT" && finding.scope !== "customer") {
+      throw new Error("Customer Google account evidence must use customer scope");
+    }
+    if (finding.sourcePlane === "PUBLIC_COMPETITOR" && finding.scope !== "competitor") {
+      throw new Error("Public competitor evidence must use competitor scope");
+    }
     if (finding.scope === "competitor" && finding.sourcePlane === "CUSTOMER_GOOGLE_ACCOUNT") {
       throw new Error("Customer account data cannot be competitor-scoped");
     }
