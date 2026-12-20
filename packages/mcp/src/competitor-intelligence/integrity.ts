@@ -1,13 +1,30 @@
 import { createHash } from "node:crypto";
 import type { EvidenceFinding } from "./types.js";
 
-// Versioned canonical JSON keeps the digest stable across object key insertion order.
-function canonicalize(value: unknown): string {
-  if (value === null || typeof value !== "object") return JSON.stringify(value);
-  if (Array.isArray(value)) return "[" + value.map(canonicalize).join(",") + "]";
-  const record = value as Record<string, unknown>;
-  return "{" + Object.keys(record).filter(key => record[key] !== undefined).sort()
-    .map(key => JSON.stringify(key) + ":" + canonicalize(record[key])).join(",") + "}";
+// Canonical JSON follows JSON's treatment of undefined object fields and array slots,
+// while rejecting values that JSON cannot represent deterministically.
+function canonicalize(value: unknown, ancestors = new WeakSet<object>()): string {
+  if (value === null) return "null";
+  if (typeof value === "string" || typeof value === "boolean") return JSON.stringify(value);
+  if (typeof value === "number") return Number.isFinite(value) ? (Object.is(value, -0) ? "0" : String(value)) : "null";
+  if (value === undefined) return "null";
+  if (typeof value !== "object") {
+    throw new TypeError("Evidence records must contain only JSON-compatible values");
+  }
+  if (ancestors.has(value)) throw new TypeError("Evidence records must not contain circular references");
+  ancestors.add(value);
+  try {
+    if (Array.isArray(value)) return "[" + value.map(item => canonicalize(item, ancestors)).join(",") + "]";
+    const prototype = Object.getPrototypeOf(value);
+    if (prototype !== Object.prototype && prototype !== null) {
+      throw new TypeError("Evidence records must contain only plain JSON objects");
+    }
+    const record = value as Record<string, unknown>;
+    return "{" + Object.keys(record).filter(key => record[key] !== undefined).sort()
+      .map(key => JSON.stringify(key) + ":" + canonicalize(record[key], ancestors)).join(",") + "}";
+  } finally {
+    ancestors.delete(value);
+  }
 }
 
 /**
