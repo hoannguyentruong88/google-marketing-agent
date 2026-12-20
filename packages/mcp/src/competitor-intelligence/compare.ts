@@ -9,9 +9,20 @@ function conservativeConfidence(findings: EvidenceFinding[]): Confidence {
   );
 }
 
-function normalizeComparisonKey(value: string | undefined): string | undefined {
-  const normalized = value?.trim().toLowerCase().replace(/\\s+/g, " ");
-  return normalized || undefined;
+function normalizeDimension(value: string): string {
+  return value.trim().toLowerCase().replace(/\\s+/g, " ");
+}
+
+function comparisonFingerprint(finding: EvidenceFinding): string | undefined {
+  const comparison = finding.comparison;
+  if (!comparison || comparison.dateRange.start > comparison.dateRange.end) return undefined;
+  return JSON.stringify({
+    intent: normalizeDimension(comparison.intent),
+    market: normalizeDimension(comparison.market),
+    device: comparison.device,
+    dateRange: { start: comparison.dateRange.start, end: comparison.dateRange.end },
+    measurement: normalizeDimension(comparison.measurement),
+  });
 }
 
 export function buildOpportunityMatrix(findings: EvidenceFinding[]): Opportunity[] {
@@ -33,13 +44,13 @@ export function buildOpportunityMatrix(findings: EvidenceFinding[]): Opportunity
     // Only evidence sharing an explicit comparison key is considered comparable.
     const supportingEvidence = [...competitorEvidence, ...customerEvidence];
     const category = supportingEvidence[0].category;
-    const comparisonKey = normalizeComparisonKey(supportingEvidence[0].comparisonKey);
+    const comparison = supportingEvidence[0].comparison!;
     opportunities.push({
       title: `Review opportunity: ${category} (${comparisonKey})`,
       rationale: "Competitor and customer evidence share an explicit comparison key; this indicates a review candidate, not proof of a performance gap.",
       evidenceIds: supportingEvidence.map((item) => item.id),
       impactHypothesis: "Potential improvement area; impact is not quantified by public competitor data.",
-      validationStep: "Verify that the compared intent, market, device, date range and measurement definition align before assessing a gap.",
+      validationStep: "Verify source coverage and underlying definitions, then assess any gap only within the matched date range and segment.",
       confidence: conservativeConfidence(supportingEvidence),
     });
   }
