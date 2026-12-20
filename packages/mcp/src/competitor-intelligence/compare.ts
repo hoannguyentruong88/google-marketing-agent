@@ -38,25 +38,31 @@ function normalizedSourceUrl(url: string): string {
 
 function sourceIdentity(finding: EvidenceFinding): string {
   const recordId = finding.provenance?.sourceRecordId?.trim();
-  if (recordId) {
-    return "record:" + finding.provenance!.sourceType + ":" + recordId;
-  }
+  if (recordId) return "record:" + finding.provenance!.sourceType + ":" + recordId;
   if (finding.sourceUrl) return "url:" + normalizedSourceUrl(finding.sourceUrl);
   return "source:" + finding.sourceName.trim().toLowerCase() + ":" + finding.observedAt;
 }
 
-export function buildOpportunityMatrix(findings: EvidenceFinding[]): Opportunity[] {
-  const groups = new Map<string, EvidenceFinding[]>();
-  const seenSourceEvidence = new Set<string>();
+function selectConservativeSourceRepresentatives(findings: EvidenceFinding[]): EvidenceFinding[] {
+  const representatives = new Map<string, EvidenceFinding>();
   for (const finding of findings) {
     const fingerprint = comparisonFingerprint(finding);
-    // Category-only or incomplete comparisons cannot establish comparability.
     if (!fingerprint) continue;
     const groupKey = JSON.stringify([finding.category.trim().toLowerCase(), fingerprint]);
     const sourceEvidenceKey = JSON.stringify([groupKey, finding.scope, sourceIdentity(finding)]);
-    // Repeated records from the same canonical source cannot inflate evidence.
-    if (seenSourceEvidence.has(sourceEvidenceKey)) continue;
-    seenSourceEvidence.add(sourceEvidenceKey);
+    const existing = representatives.get(sourceEvidenceKey);
+    if (!existing || confidenceRank[finding.confidence] < confidenceRank[existing.confidence]) {
+      representatives.set(sourceEvidenceKey, finding);
+    }
+  }
+  return [...representatives.values()];
+}
+
+export function buildOpportunityMatrix(findings: EvidenceFinding[]): Opportunity[] {
+  const groups = new Map<string, EvidenceFinding[]>();
+  for (const finding of selectConservativeSourceRepresentatives(findings)) {
+    const fingerprint = comparisonFingerprint(finding)!;
+    const groupKey = JSON.stringify([finding.category.trim().toLowerCase(), fingerprint]);
     groups.set(groupKey, [...(groups.get(groupKey) ?? []), finding]);
   }
 
