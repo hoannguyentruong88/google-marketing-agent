@@ -39,7 +39,7 @@ describe("public URL guard", () => {
 
 describe("opportunity matrix and reports", () => {
   const findings: EvidenceFinding[] = [
-    { id:"p1", category:"landing-page", comparisonKey:"demo-intent-us", claim:"Dedicated demo page observed", sourcePlane:"PUBLIC_COMPETITOR", evidenceClass:"PUBLIC_OBSERVATION", sourceName:"Page", sourceUrl:"https://competitor.example/demo", observedAt:"2026-12-20T00:00:00.000Z", scope:"competitor", confidence:"high", limitations:[] },
+    { id:"p1", category:"landing-page", comparison:{ intent:"demo-intent", market:"US", device:"all", dateRange:{ start:"2026-12-01", end:"2026-12-20" }, measurement:"GSC impressions" }, claim:"Dedicated demo page observed", sourcePlane:"PUBLIC_COMPETITOR", evidenceClass:"PUBLIC_OBSERVATION", sourceName:"Page", sourceUrl:"https://competitor.example/demo", observedAt:"2026-12-20T00:00:00.000Z", scope:"competitor", confidence:"high", limitations:[] },
     { id:"c1", category:"landing-page", comparisonKey:"demo-intent-us", claim:"Customer GSC impressions for related query", sourcePlane:"CUSTOMER_GOOGLE_ACCOUNT", evidenceClass:"VERIFIED", sourceName:"Search Console", observedAt:"2026-12-20T00:00:00.000Z", scope:"customer", confidence:"high", limitations:["API rows may be limited"] },
   ];
   it("creates opportunity only when both source scopes exist", () => {
@@ -57,6 +57,16 @@ describe("opportunity matrix and reports", () => {
   it("normalizes comparison keys before matching", () => {
     const normalized = [findings[0], { ...findings[1], comparisonKey: "  DEMO-INTENT-US  " }];
     expect(buildOpportunityMatrix(normalized)).toHaveLength(1);
+  });
+  it("does not compare different date ranges", () => {
+    const mismatched = [findings[0], { ...findings[1], comparison: { ...findings[1].comparison!, dateRange: { start: "2026-11-01", end: "2026-11-30" } } }];
+    expect(buildOpportunityMatrix(mismatched)).toHaveLength(0);
+  });
+  it("does not compare different devices or measurement definitions", () => {
+    const differentDevice = [findings[0], { ...findings[1], comparison: { ...findings[1].comparison!, device: "mobile" as const } }];
+    const differentMeasurement = [findings[0], { ...findings[1], comparison: { ...findings[1].comparison!, measurement: "GA4 sessions" } }];
+    expect(buildOpportunityMatrix(differentDevice)).toHaveLength(0);
+    expect(buildOpportunityMatrix(differentMeasurement)).toHaveLength(0);
   });
   it("uses the weakest supporting confidence, not the strongest finding", () => {
     const mixed = [
