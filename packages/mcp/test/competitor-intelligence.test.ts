@@ -1,4 +1,6 @@
 import { describe, expect, it } from "vitest";
+import { registerCompetitorIntelligenceTools } from "../src/competitor-intelligence/tools.js";
+import { fakeServer } from "./fakes.js";
 import {
   assertNoUnsupportedCompetitorKpiClaim, buildOpportunityMatrix, createFinding,
   findingsToCsv, normalizePublicHttpUrl, renderMarkdownReport,
@@ -58,7 +60,7 @@ describe("MCP report input guardrails", () => {
       competitors: [],
       findings: [{
         id: "local", category: "tracking", claim: "Local endpoint", sourcePlane: "USER_SUPPLIED",
-        evidenceClass: "USER_SUPPLIED", sourceName: "User", sourceUrl: "http://127.0.0.1/admin",
+        evidenceClass: "UNKNOWN", sourceName: "User", sourceUrl: "http://127.0.0.1/admin",
         scope: "market", confidence: "low", limitations: [],
       }],
       warnings: [], format: "markdown",
