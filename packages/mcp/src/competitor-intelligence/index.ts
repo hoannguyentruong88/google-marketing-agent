@@ -24,3 +24,8 @@ export * from "./cross-source-consistency.js";
 export * from "./confidence-calibration.js";
 export * from "./change-detection.js";
 export * from "./intelligence-report.js";
+export * from "./landing-page-analysis.js";
+export * from "./messaging-analysis.js";
+export * from "./tracking-observation.js";
+export * from "./intent-content-comparison.js";
+export * from "./opportunity-prioritization.js";
