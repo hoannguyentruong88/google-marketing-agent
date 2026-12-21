@@ -3,6 +3,7 @@ import type { Tool } from "../core/tool.js";
 import { text } from "../core/tool.js";
 import { assertEvidencePolicy } from "./evidence.js";
 import { buildOpportunityMatrix } from "./compare.js";
+import { parseStrictIsoTimestamp, validateEvidenceProvenance } from "./provenance-integrity.js";
 import { renderMarkdownReport, findingsToCsv } from "./report.js";
 import { normalizePublicHttpUrl } from "./url-safety.js";
 import type { ComparisonDimensions, EvidenceFinding, ResearchRun } from "./types.js";
@@ -21,12 +22,12 @@ const findingSchema = z.object({
   }).optional(),
   sourcePlane: z.enum(["PUBLIC_COMPETITOR","CUSTOMER_GOOGLE_ACCOUNT","THIRD_PARTY_PROVIDER","USER_SUPPLIED"]),
   evidenceClass: z.enum(["VERIFIED","PUBLIC_OBSERVATION","THIRD_PARTY_ESTIMATE","INFERENCE","UNKNOWN"]),
-  sourceName: z.string().min(1), sourceUrl: z.string().url().optional(), observedAt: z.string().datetime().optional(),
+  sourceName: z.string().min(1), sourceUrl: z.string().url().optional(), observedAt: z.string().datetime({ offset: true }).optional(),
   scope: z.enum(["competitor","customer","market"]), confidence: z.enum(["high","medium","low"]),
   provenance: z.object({
     sourceRecordId: z.string().trim().min(1).max(200),
     sourceType: z.enum(["google_ads","ga4","gsc","gtm","public_page","third_party","user_supplied"]),
-    collectedAt: z.string().datetime(),
+    collectedAt: z.string().datetime({ offset: true }),
     coverageStatus: z.enum(["complete","partial","unknown"]),
     measurementDefinition: z.string().trim().min(1).max(200).optional(),
   }).optional(),
@@ -59,38 +60,46 @@ function validateComparisonDimensions(comparison: ComparisonDimensions): void {
   }
 }
 
-function validateFindings(findings: EvidenceFinding[]): void {
+function validateFindings(findings: EvidenceFinding[]): EvidenceFinding[] {
   const ids = new Set<string>();
+  const normalizedFindings: EvidenceFinding[] = [];
   for (const finding of findings) {
     if (ids.has(finding.id)) throw new Error(`Duplicate evidence finding id: ${finding.id}`);
     ids.add(finding.id);
     assertEvidencePolicy(finding);
     if (finding.comparison) validateComparisonDimensions(finding.comparison);
-    if (finding.provenance) {
-      const { sourceType, collectedAt, coverageStatus } = finding.provenance;
-      const expectedSourceTypes: Record<string, string[]> = {
-        PUBLIC_COMPETITOR: ["public_page"],
-        CUSTOMER_GOOGLE_ACCOUNT: ["google_ads", "ga4", "gsc", "gtm"],
-        THIRD_PARTY_PROVIDER: ["third_party"],
-        USER_SUPPLIED: ["user_supplied"],
-      };
-      if (!expectedSourceTypes[finding.sourcePlane].includes(sourceType)) {
-        throw new Error(`Evidence ${finding.id} provenance sourceType conflicts with sourcePlane`);
-      }
-      if (Date.parse(collectedAt) < Date.parse(finding.observedAt)) {
-        throw new Error(`Evidence ${finding.id} collectedAt cannot be earlier than observedAt`);
-      }
-      if (coverageStatus !== "complete" && finding.limitations.length === 0) {
-        throw new Error(`Evidence ${finding.id} must document limitations when coverage is ${coverageStatus}`);
-      }
-      if (finding.provenance.measurementDefinition && finding.comparison &&
-          finding.provenance.measurementDefinition.trim().toLowerCase().replace(/\s+/g, " ") !==
-          finding.comparison.measurement.trim().toLowerCase().replace(/\s+/g, " ")) {
-        throw new Error(`Evidence ${finding.id} measurementDefinition does not match comparison.measurement`);
-      }
-    }
     if (finding.sourceUrl) normalizePublicHttpUrl(finding.sourceUrl);
+    if (finding.provenance) {
+      const validation = validateEvidenceProvenance(finding);
+      if (validation.status === "INVALID") {
+        throw new Error(`Evidence ${finding.id} ${validation.reason}`);
+      }
+      if (validation.normalized.coverageStatus !== "complete" && finding.limitations.length === 0) {
+        throw new Error(`Evidence ${finding.id} must document limitations when coverage is ${validation.normalized.coverageStatus}`);
+      }
+      const parsedObservedAt = parseStrictIsoTimestamp(finding.observedAt);
+      if (!parsedObservedAt.ok) {
+        throw new Error(`Evidence ${finding.id} observedAt is invalid: ${parsedObservedAt.reason}`);
+      }
+      normalizedFindings.push({
+        ...finding,
+        observedAt: parsedObservedAt.iso,
+        provenance: validation.normalized,
+        limitations: [...finding.limitations],
+      });
+    } else {
+      const parsedObservedAt = parseStrictIsoTimestamp(finding.observedAt);
+      if (!parsedObservedAt.ok) {
+        throw new Error(`Evidence ${finding.id} observedAt is invalid: ${parsedObservedAt.reason}`);
+      }
+      normalizedFindings.push({
+        ...finding,
+        observedAt: parsedObservedAt.iso,
+        limitations: [...finding.limitations],
+      });
+    }
   }
+  return normalizedFindings;
 }
 
 export function registerCompetitorIntelligenceTools(tool: Tool) {
@@ -128,8 +137,8 @@ export function registerCompetitorIntelligenceTools(tool: Tool) {
         limitations: finding.limitations ?? [],
       };
     });
-    validateFindings(findings);
-    return text(JSON.stringify({ findings: findings.length, opportunities: buildOpportunityMatrix(findings) }, null, 2));
+    const validated = validateFindings(findings);
+    return text(JSON.stringify({ findings: validated.length, opportunities: buildOpportunityMatrix(validated) }, null, 2));
   }, { noAccount: true });
 
   tool("competitor_report", "Render a competitor intelligence report from supplied evidence as Markdown or CSV. No data is collected by this tool.", {
@@ -148,14 +157,14 @@ export function registerCompetitorIntelligenceTools(tool: Tool) {
         limitations: finding.limitations ?? [],
       };
     });
-    validateFindings(findings);
+    const validated = validateFindings(findings);
     const run: ResearchRun = {
       id: `ci-${Date.now()}`, createdAt: new Date().toISOString(),
       competitors: args.competitors.map(normalizeCompetitor),
-      findings, warnings: args.warnings,
+      findings: validated, warnings: args.warnings,
       unavailableSources: [{ source: "Automated public-site crawler", reason: "Not implemented in this release" }, { source: "Ads Transparency Center API", reason: "No official API integration is configured" }]
     };
-    const body = args.format === "csv" ? findingsToCsv(findings) : renderMarkdownReport(run, buildOpportunityMatrix(findings));
+    const body = args.format === "csv" ? findingsToCsv(validated) : renderMarkdownReport(run, buildOpportunityMatrix(validated));
     return text(body);
   }, { noAccount: true });
 }

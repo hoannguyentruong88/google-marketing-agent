@@ -1,5 +1,8 @@
 import { Config, loadConfig, saveConfig } from "../core/config.js";
 import { setPath } from "../core/paths.js";
+import { redactString } from "../core/redaction.js";
+
+const sanitizeCliLine = (line: string): string => redactString(line, { boundary: "cli_output" }).value;
 
 const BOOL = new Set(["writes"]);
 const NUM = new Set(["guardrails.maxBudgetChangePct"]);
@@ -34,14 +37,14 @@ export async function accountsCommand(args: string[], addProfiles = async () => 
     const rows = Object.entries(config.accounts).map(
       ([a, p]) => `${a === config.default ? "*" : " "} ${a}  ${p.customerId}  ${p.currency}  writes=${p.writes === true ? "on" : "off"}`
     );
-    console.log(rows.join("\n") || "No profiles. Run: npx google-marketing-agent init");
+    console.log(sanitizeCliLine(rows.join("\n") || "No profiles. Run: npx google-marketing-agent init"));
     return 0;
   }
   if (sub === "set") {
     const [alias, field, value] = rest;
     if (!alias || !field || value === undefined) throw new Error("Usage: accounts set <alias> <field> <value>");
     saveConfig(setField(config, alias, field, value));
-    console.log(`${alias}.${field} = ${value}${field === "writes" ? "\nRestart your MCP client so write tools load or unload." : ""}`);
+    console.log(sanitizeCliLine(`${alias}.${field} = ${value}${field === "writes" ? "\nRestart your MCP client so write tools load or unload." : ""}`));
     return 0;
   }
   if (sub === "default") {

@@ -77,7 +77,7 @@ describe("opportunity matrix and reports", () => {
     ];
     const [opportunity] = buildOpportunityMatrix(mixed);
     expect(opportunity.confidence).toBe("low");
-    expect(opportunity.evidenceIds).toEqual(["p1", "c1"]);
+    expect(opportunity.evidenceIds).toEqual(["c1", "p1"]);
   });
   it("uses medium when the weakest supporting evidence is medium", () => {
     const mixed = [{ ...findings[0], confidence:"high" as const }, { ...findings[1], confidence:"medium" as const }];
@@ -468,5 +468,262 @@ describe("V1.10 trusted Ed25519 key registry", () => {
   it("rejects invalid verification time", () => {
     expect(verifySignedEvidenceManifestWithRegistry([finding], manifest, [key], "not-a-time"))
       .toMatchObject({ status: "INVALID_INPUT" });
+  });
+});
+
+
+describe("V1.27 duplicate-source evidence suppression", () => {
+  const competitor: EvidenceFinding = {
+    id: "public-source-1", category: "landing-page",
+    comparison: { intent: "demo", market: "US", device: "all", dateRange: { start: "2026-12-01", end: "2026-12-20" }, measurement: "page presence" },
+    claim: "Demo page observed", sourcePlane: "PUBLIC_COMPETITOR",
+    evidenceClass: "PUBLIC_OBSERVATION", sourceName: "Competitor website",
+    sourceUrl: "https://competitor.example/demo", observedAt: "2026-12-20T08:00:00.000Z",
+    scope: "competitor", confidence: "low", limitations: ["Public page snapshot"],
+  };
+  const customer: EvidenceFinding = {
+    id: "customer-source-1", category: "landing-page",
+    comparison: { intent: "demo", market: "US", device: "all", dateRange: { start: "2026-12-01", end: "2026-12-20" }, measurement: "page presence" },
+    claim: "Customer page presence", sourcePlane: "CUSTOMER_GOOGLE_ACCOUNT",
+    evidenceClass: "VERIFIED", sourceName: "Customer GSC", observedAt: "2026-12-20T08:00:00.000Z",
+    scope: "customer", confidence: "medium", limitations: [],
+  };
+  it("does not count repeated records from the same public URL twice", () => {
+    const repeated = { ...competitor, id: "public-source-duplicate", claim: "Same page re-recorded" };
+    const [opportunity] = buildOpportunityMatrix([competitor, repeated, customer]);
+    expect(opportunity.evidenceIds).toEqual(["customer-source-1", "public-source-1"]);
+  });
+  it("uses provenance source record identity to suppress repeated exports", () => {
+    const withProvenance = { ...customer, provenance: {
+      sourceRecordId: "export-2026-12", sourceType: "gsc" as const,
+      collectedAt: "2026-12-20T08:00:00.000Z", coverageStatus: "complete" as const,
+      measurementDefinition: "page presence",
+    } };
+    const repeated = { ...withProvenance, id: "customer-source-duplicate", claim: "Same export repeated" };
+    const [opportunity] = buildOpportunityMatrix([competitor, withProvenance, repeated]);
+    expect(opportunity.evidenceIds).toEqual(["customer-source-1", "public-source-1"]);
+  });
+});
+
+
+describe("V1.28 canonical source URL identity", () => {
+  const competitor: EvidenceFinding = {
+    id: "canonical-source-1", category: "landing-page",
+    comparison: { intent: "demo", market: "US", device: "all", dateRange: { start: "2026-12-01", end: "2026-12-20" }, measurement: "page presence" },
+    claim: "Demo page observed", sourcePlane: "PUBLIC_COMPETITOR",
+    evidenceClass: "PUBLIC_OBSERVATION", sourceName: "Competitor website",
+    sourceUrl: "https://COMPETITOR.example:443/demo#first", observedAt: "2026-12-20T08:00:00.000Z",
+    scope: "competitor", confidence: "low", limitations: ["Public page snapshot"],
+  };
+  const customer: EvidenceFinding = {
+    id: "canonical-customer-1", category: "landing-page",
+    comparison: { ...competitor.comparison! },
+    claim: "Customer page presence", sourcePlane: "CUSTOMER_GOOGLE_ACCOUNT",
+    evidenceClass: "VERIFIED", sourceName: "Customer GSC", observedAt: "2026-12-20T08:00:00.000Z",
+    scope: "customer", confidence: "medium", limitations: [],
+  };
+
+  it("suppresses URL variants that differ only by host casing, default port, or fragment", () => {
+    const repeated = {
+      ...competitor, id: "canonical-source-duplicate",
+      sourceUrl: "https://competitor.example/demo#second",
+      claim: "Same canonical page re-recorded",
+    };
+    const [opportunity] = buildOpportunityMatrix([competitor, repeated, customer]);
+    expect(opportunity.evidenceIds).toEqual(["canonical-customer-1", "canonical-source-1"]);
+  });
+
+  it("does not collapse distinct paths or query strings into one source", () => {
+    const distinct = {
+      ...competitor, id: "canonical-source-distinct",
+      sourceUrl: "https://competitor.example/demo?variant=2",
+    };
+    const [opportunity] = buildOpportunityMatrix([competitor, distinct, customer]);
+    expect(opportunity.evidenceIds).toEqual([
+      "canonical-customer-1", "canonical-source-1", "canonical-source-distinct",
+    ]);
+  });
+});
+
+
+describe("V1.29 conservative confidence across duplicate sources", () => {
+  const publicFinding: EvidenceFinding = {
+    id: "confidence-public-high", category: "landing-page",
+    comparison: { intent: "demo", market: "US", device: "all", dateRange: { start: "2026-12-01", end: "2026-12-20" }, measurement: "page presence" },
+    claim: "Demo page observed", sourcePlane: "PUBLIC_COMPETITOR",
+    evidenceClass: "PUBLIC_OBSERVATION", sourceName: "Competitor website",
+    sourceUrl: "https://competitor.example/demo", observedAt: "2026-12-20T08:00:00.000Z",
+    scope: "competitor", confidence: "high", limitations: ["Snapshot"],
+  };
+  const customerFinding: EvidenceFinding = {
+    id: "confidence-customer", category: "landing-page",
+    comparison: { ...publicFinding.comparison! },
+    claim: "Customer page presence", sourcePlane: "CUSTOMER_GOOGLE_ACCOUNT",
+    evidenceClass: "VERIFIED", sourceName: "Customer GSC", observedAt: "2026-12-20T08:00:00.000Z",
+    scope: "customer", confidence: "high", limitations: [],
+  };
+
+  it("uses the weakest confidence among duplicate source records regardless of input order", () => {
+    const lowerConfidenceDuplicate = {
+      ...publicFinding, id: "confidence-public-low", confidence: "low" as const,
+      claim: "Same page with lower confidence",
+    };
+    const forward = buildOpportunityMatrix([publicFinding, lowerConfidenceDuplicate, customerFinding])[0];
+    const reverse = buildOpportunityMatrix([lowerConfidenceDuplicate, publicFinding, customerFinding])[0];
+
+    expect(forward.confidence).toBe("low");
+    expect(reverse.confidence).toBe("low");
+    expect(forward.evidenceIds).toContain("confidence-public-low");
+    expect(reverse.evidenceIds).toContain("confidence-public-low");
+    expect(forward.evidenceIds).toHaveLength(2);
+    expect(reverse.evidenceIds).toHaveLength(2);
+  });
+});
+
+
+describe("V1.30 deterministic duplicate representative selection", () => {
+  const publicFinding: EvidenceFinding = {
+    id: "deterministic-b", category: "landing-page",
+    comparison: { intent: "demo", market: "US", device: "all", dateRange: { start: "2026-12-01", end: "2026-12-20" }, measurement: "page presence" },
+    claim: "Demo page observed", sourcePlane: "PUBLIC_COMPETITOR",
+    evidenceClass: "PUBLIC_OBSERVATION", sourceName: "Competitor website",
+    sourceUrl: "https://competitor.example/demo", observedAt: "2026-12-20T08:00:00.000Z",
+    scope: "competitor", confidence: "medium", limitations: ["Snapshot"],
+  };
+  const customerFinding: EvidenceFinding = {
+    id: "deterministic-customer", category: "landing-page",
+    comparison: { ...publicFinding.comparison! },
+    claim: "Customer page presence", sourcePlane: "CUSTOMER_GOOGLE_ACCOUNT",
+    evidenceClass: "VERIFIED", sourceName: "Customer GSC", observedAt: "2026-12-20T08:00:00.000Z",
+    scope: "customer", confidence: "medium", limitations: [],
+  };
+
+  it("selects the same evidence ID for equal-confidence duplicates in any input order", () => {
+    const other = { ...publicFinding, id: "deterministic-a", claim: "Same page observed again" };
+    const forward = buildOpportunityMatrix([publicFinding, other, customerFinding])[0];
+    const reverse = buildOpportunityMatrix([other, publicFinding, customerFinding])[0];
+
+    expect(forward.evidenceIds).toEqual(["deterministic-a", "deterministic-customer"]);
+    expect(reverse.evidenceIds).toEqual(forward.evidenceIds);
+  });
+});
+
+
+describe("V1.31 comparison date-range validation", () => {
+  const publicFinding: EvidenceFinding = {
+    id: "date-valid-public", category: "landing-page",
+    comparison: { intent: "demo", market: "US", device: "all", dateRange: { start: "2026-12-01", end: "2026-12-20" }, measurement: "page presence" },
+    claim: "Public demo page", sourcePlane: "PUBLIC_COMPETITOR",
+    evidenceClass: "PUBLIC_OBSERVATION", sourceName: "Competitor page",
+    sourceUrl: "https://competitor.example/demo", observedAt: "2026-12-20T08:00:00.000Z",
+    scope: "competitor", confidence: "low", limitations: [],
+  };
+  const customerFinding: EvidenceFinding = {
+    id: "date-valid-customer", category: "landing-page",
+    comparison: { ...publicFinding.comparison! },
+    claim: "Customer page presence", sourcePlane: "CUSTOMER_GOOGLE_ACCOUNT",
+    evidenceClass: "VERIFIED", sourceName: "Customer GSC",
+    observedAt: "2026-12-20T08:00:00.000Z", scope: "customer",
+    confidence: "medium", limitations: [],
+  };
+
+  it("keeps valid leap-day date ranges comparable", () => {
+    const leapPublic = {
+      ...publicFinding,
+      comparison: { ...publicFinding.comparison!, dateRange: { start: "2024-02-29", end: "2024-03-01" } },
+    };
+    const leapCustomer = {
+      ...customerFinding,
+      comparison: { ...customerFinding.comparison!, dateRange: { start: "2024-02-29", end: "2024-03-01" } },
+    };
+    expect(buildOpportunityMatrix([leapPublic, leapCustomer])).toHaveLength(1);
+  });
+
+  it.each([
+    ["impossible month", "2026-13-01", "2026-12-20"],
+    ["impossible day", "2026-02-30", "2026-12-20"],
+    ["non-padded date", "2026-2-01", "2026-12-20"],
+    ["timestamp instead of date-only", "2026-12-01T00:00:00Z", "2026-12-20"],
+    ["reversed range", "2026-12-21", "2026-12-20"],
+  ])("does not compare an invalid %s range", (_label, start, end) => {
+    const invalid = {
+      ...publicFinding,
+      comparison: { ...publicFinding.comparison!, dateRange: { start, end } },
+    };
+    expect(buildOpportunityMatrix([invalid, customerFinding])).toHaveLength(0);
+  });
+});
+
+
+describe("V1.32 deterministic opportunity ordering", () => {
+  const base: EvidenceFinding = {
+    id: "order-public-a", category: "landing-page",
+    comparison: { intent: "demo", market: "US", device: "all", dateRange: { start: "2026-12-01", end: "2026-12-20" }, measurement: "page presence" },
+    claim: "Public demo page", sourcePlane: "PUBLIC_COMPETITOR",
+    evidenceClass: "PUBLIC_OBSERVATION", sourceName: "Competitor page",
+    sourceUrl: "https://competitor.example/demo", observedAt: "2026-12-20T08:00:00.000Z",
+    scope: "competitor", confidence: "low", limitations: [],
+  };
+  const customer: EvidenceFinding = {
+    ...base, id: "order-customer-a", claim: "Customer demo page",
+    sourcePlane: "CUSTOMER_GOOGLE_ACCOUNT", evidenceClass: "VERIFIED",
+    sourceName: "Customer GSC", sourceUrl: undefined, scope: "customer",
+    confidence: "medium",
+  };
+  const secondCompetitor = {
+    ...base, id: "order-public-b", category: "tracking",
+    comparison: { ...base.comparison!, intent: "purchase" },
+    sourceUrl: "https://competitor.example/checkout",
+  };
+  const secondCustomer = {
+    ...customer, id: "order-customer-b", category: "tracking",
+    comparison: { ...customer.comparison!, intent: "purchase" },
+  };
+
+  it("returns the same opportunity and evidence ordering for reversed inputs", () => {
+    const forward = buildOpportunityMatrix([base, customer, secondCompetitor, secondCustomer]);
+    const reverse = buildOpportunityMatrix([secondCustomer, secondCompetitor, customer, base]);
+    expect(reverse).toEqual(forward);
+    expect(forward.map((item) => item.title)).toEqual([...forward.map((item) => item.title)].sort());
+    expect(forward[0].evidenceIds).toEqual(["order-customer-a", "order-public-a"]);
+  });
+});
+
+
+describe("V1.33 opportunity title collision ordering", () => {
+  const makePair = (prefix: string, start: string, end: string): EvidenceFinding[] => {
+    const comparison = {
+      intent: "demo", market: "US", device: "all" as const,
+      dateRange: { start, end }, measurement: "page presence",
+    };
+    return [
+      {
+        id: prefix + "-public", category: "landing-page", comparison,
+        claim: "Public demo page", sourcePlane: "PUBLIC_COMPETITOR",
+        evidenceClass: "PUBLIC_OBSERVATION", sourceName: "Competitor page",
+        sourceUrl: "https://competitor.example/" + prefix,
+        observedAt: "2026-12-20T08:00:00.000Z", scope: "competitor",
+        confidence: "low", limitations: [],
+      },
+      {
+        id: prefix + "-customer", category: "landing-page", comparison,
+        claim: "Customer demo page", sourcePlane: "CUSTOMER_GOOGLE_ACCOUNT",
+        evidenceClass: "VERIFIED", sourceName: "Customer GSC",
+        observedAt: "2026-12-20T08:00:00.000Z", scope: "customer",
+        confidence: "medium", limitations: [],
+      },
+    ] as EvidenceFinding[];
+  };
+
+  it("stabilizes ordering when distinct comparison groups share the same title", () => {
+    const earlier = makePair("range-a", "2026-11-01", "2026-11-30");
+    const later = makePair("range-b", "2026-12-01", "2026-12-20");
+    const forward = buildOpportunityMatrix([...later, ...earlier]);
+    const reverse = buildOpportunityMatrix([...earlier].reverse().concat([...later].reverse()));
+    expect(forward).toEqual(reverse);
+    expect(forward.map((item) => item.evidenceIds)).toEqual([
+      ["range-a-customer", "range-a-public"],
+      ["range-b-customer", "range-b-public"],
+    ]);
   });
 });

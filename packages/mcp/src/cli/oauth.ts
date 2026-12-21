@@ -6,6 +6,7 @@ import { randomBytes } from "node:crypto";
 import { execFile } from "node:child_process";
 import { AddressInfo } from "node:net";
 import { google } from "googleapis";
+import { normalizeKeyName, redactUrl } from "../core/redaction.js";
 
 export const SCOPES = [
   "https://www.googleapis.com/auth/adwords",
@@ -40,6 +41,52 @@ export function handleCallback(rawUrl: string | undefined, base: string, state: 
   return { status: 200, body: "Signed in. You can close this tab.", done: { code: code! } };
 }
 
+const OAUTH_DIAGNOSTIC_EXTRA_SENSITIVE_PARAMS = new Set(["clientid", "loginhint"]);
+const EXACT_REDACTION_MARKER = /^\[REDACTED:[A-Z0-9_:]+\]$/;
+
+function redactExtraDiagnosticParams(segment: string): string {
+  if (!segment) return segment;
+  const parts = segment.split(/([&;])/);
+  for (let i = 0; i < parts.length; i += 2) {
+    const pair = parts[i];
+    const eqIdx = pair.indexOf("=");
+    if (eqIdx === -1) continue;
+    const rawKey = pair.slice(0, eqIdx);
+    const rawVal = pair.slice(eqIdx + 1);
+    let decodedKey = rawKey;
+    try {
+      decodedKey = decodeURIComponent(rawKey);
+    } catch {
+      // Keep raw key if malformed percent encoding.
+    }
+    if (OAUTH_DIAGNOSTIC_EXTRA_SENSITIVE_PARAMS.has(normalizeKeyName(decodedKey)) && !EXACT_REDACTION_MARKER.test(rawVal)) {
+      parts[i] = `${rawKey}=[REDACTED:URL_PARAM]`;
+    }
+  }
+  return parts.join("");
+}
+
+/**
+ * Formats an OAuth authorization URL for terminal/log diagnostics.
+ * Redacts state, code, code_challenge, client_id, tokens, and fragments without mutating the browser launch URL.
+ */
+export function formatOAuthDiagnosticUrl(rawUrl: string): string {
+  const base = redactUrl(rawUrl, { boundary: "oauth_diagnostic", failClosedOnMalformed: true });
+  if (base.mode === "failed_closed") return base.value;
+
+  const hashIdx = base.value.indexOf("#");
+  const beforeHash = hashIdx === -1 ? base.value : base.value.slice(0, hashIdx);
+  const rawFragment = hashIdx === -1 ? null : base.value.slice(hashIdx + 1);
+  const qIdx = beforeHash.indexOf("?");
+  const originAndPath = qIdx === -1 ? beforeHash : beforeHash.slice(0, qIdx);
+  const rawQuery = qIdx === -1 ? null : beforeHash.slice(qIdx + 1);
+
+  let out = originAndPath;
+  if (rawQuery !== null) out += `?${redactExtraDiagnosticParams(rawQuery)}`;
+  if (rawFragment !== null) out += `#${redactExtraDiagnosticParams(rawFragment)}`;
+  return out;
+}
+
 export async function signIn(clientId: string, clientSecret: string, timeoutMs = TIMEOUT_MS, open = openBrowser): Promise<string> {
   const server = http.createServer();
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
@@ -47,7 +94,7 @@ export async function signIn(clientId: string, clientSecret: string, timeoutMs =
   const oauth = new google.auth.OAuth2(clientId, clientSecret, redirect);
   const state = randomBytes(16).toString("hex");
   const { codeVerifier, codeChallenge } = await oauth.generateCodeVerifierAsync();
-  const url = oauth.generateAuthUrl({
+  const launchUrl = oauth.generateAuthUrl({
     access_type: "offline",
     prompt: "consent",
     scope: SCOPES,
@@ -55,8 +102,9 @@ export async function signIn(clientId: string, clientSecret: string, timeoutMs =
     code_challenge: codeChallenge,
     code_challenge_method: "S256" as any,
   });
-  console.log(`\nOpening Google sign-in. If the browser doesn't open, visit:\n${url}\n`);
-  open(url);
+  const diagnosticUrl = formatOAuthDiagnosticUrl(launchUrl);
+  console.log(`\nOpening Google sign-in in your browser.\nDiagnostic authorization URL (sensitive parameters redacted): ${diagnosticUrl}\n`);
+  open(launchUrl);
   const code = await new Promise<string>((resolve, reject) => {
     const timer = setTimeout(() => {
       server.close();

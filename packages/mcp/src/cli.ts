@@ -6,6 +6,9 @@ import { AccountStore } from "./core/context.js";
 import { registerAll } from "./server.js";
 import { serve } from "./index.js";
 import { formatError } from "./core/errors.js";
+import { redactString } from "./core/redaction.js";
+
+const sanitizeCliText = (msg: string): string => redactString(msg, { boundary: "cli_output" }).value;
 
 const HELP = `google-marketing-agent <command>
 
@@ -30,7 +33,7 @@ export async function call(name: string | undefined, argsFile: string | undefine
   registerAll({ tool: (n: string, _d: string, shape: z.ZodRawShape, handler: Registered["handler"]) => (tools[n] = { shape, handler }) }, store, { writes: true });
   const t = tools[name];
   if (!t) {
-    console.error(`Unknown tool "${name}". See docs/tools.md`);
+    console.error(sanitizeCliText(`Unknown tool "${name}". See docs/tools.md`));
     return 1;
   }
   try {

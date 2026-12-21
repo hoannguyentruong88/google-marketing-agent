@@ -1,4 +1,6 @@
-import type { Confidence, EvidenceFinding, Opportunity } from "./types.js";
+import type { Confidence, EvidenceFinding, EvidenceProvenance, Opportunity } from "./types.js";
+import { validateEvidenceProvenance } from "./provenance-integrity.js";
+import { stripTrackingParamsFromUrl } from "./change-detection.js";
 
 const confidenceRank: Record<Confidence, number> = { low: 0, medium: 1, high: 2 };
 
@@ -13,9 +15,20 @@ function normalizeDimension(value: string): string {
   return value.trim().toLowerCase().replace(/\s+/g, " ");
 }
 
+function isValidDateOnly(value: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const parsed = new Date(`${value}T00:00:00.000Z`);
+  return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
+}
+
 function comparisonFingerprint(finding: EvidenceFinding): string | undefined {
   const comparison = finding.comparison;
-  if (!comparison || comparison.dateRange.start > comparison.dateRange.end) return undefined;
+  if (
+    !comparison ||
+    !isValidDateOnly(comparison.dateRange.start) ||
+    !isValidDateOnly(comparison.dateRange.end) ||
+    comparison.dateRange.start > comparison.dateRange.end
+  ) return undefined;
   return JSON.stringify({
     intent: normalizeDimension(comparison.intent),
     market: normalizeDimension(comparison.market),
@@ -25,12 +38,53 @@ function comparisonFingerprint(finding: EvidenceFinding): string | undefined {
   });
 }
 
-export function buildOpportunityMatrix(findings: EvidenceFinding[]): Opportunity[] {
-  const groups = new Map<string, EvidenceFinding[]>();
+function normalizedSourceUrl(url: string): string {
+  return stripTrackingParamsFromUrl(url);
+}
+
+function sourceIdentity(finding: EvidenceFinding, normalizedProvenance?: EvidenceProvenance): string {
+  const provenance = normalizedProvenance ?? finding.provenance;
+  const isPublicPage = finding.sourcePlane === "PUBLIC_COMPETITOR" || provenance?.sourceType === "public_page";
+  if (isPublicPage && finding.sourceUrl?.trim()) {
+    return "url:" + normalizedSourceUrl(finding.sourceUrl);
+  }
+  const recordId = provenance?.sourceRecordId?.trim();
+  if (recordId) return "record:" + provenance!.sourceType + ":" + recordId;
+  if (finding.sourceUrl) return "url:" + normalizedSourceUrl(finding.sourceUrl);
+  return "source:" + finding.sourceName.trim().toLowerCase() + ":" + finding.observedAt;
+}
+
+function selectConservativeSourceRepresentatives(findings: EvidenceFinding[]): EvidenceFinding[] {
+  const representatives = new Map<string, EvidenceFinding>();
   for (const finding of findings) {
     const fingerprint = comparisonFingerprint(finding);
-    // Category-only or incomplete comparisons cannot establish comparability.
     if (!fingerprint) continue;
+    let normalizedProvenance: EvidenceProvenance | undefined;
+    if (finding.provenance !== undefined) {
+      const validation = validateEvidenceProvenance(finding);
+      if (validation.status === "INVALID") continue;
+      normalizedProvenance = validation.normalized;
+    }
+    const groupKey = JSON.stringify([finding.category.trim().toLowerCase(), fingerprint]);
+    const sourceEvidenceKey = JSON.stringify([groupKey, finding.scope, sourceIdentity(finding, normalizedProvenance)]);
+    const existing = representatives.get(sourceEvidenceKey);
+    if (
+      !existing ||
+      confidenceRank[finding.confidence] < confidenceRank[existing.confidence] ||
+      (finding.confidence === existing.confidence && finding.id.localeCompare(existing.id) < 0)
+    ) {
+      representatives.set(sourceEvidenceKey, finding);
+    }
+  }
+  return [...representatives.entries()]
+    .sort(([left], [right]) => left.localeCompare(right))
+    .map(([, finding]) => finding);
+}
+
+export function buildOpportunityMatrix(findings: EvidenceFinding[]): Opportunity[] {
+  const groups = new Map<string, EvidenceFinding[]>();
+  for (const finding of selectConservativeSourceRepresentatives(findings)) {
+    const fingerprint = comparisonFingerprint(finding)!;
     const groupKey = JSON.stringify([finding.category.trim().toLowerCase(), fingerprint]);
     groups.set(groupKey, [...(groups.get(groupKey) ?? []), finding]);
   }
@@ -41,7 +95,8 @@ export function buildOpportunityMatrix(findings: EvidenceFinding[]): Opportunity
     const customerEvidence = items.filter((item) => item.scope === "customer");
     if (!competitorEvidence.length || !customerEvidence.length) continue;
 
-    const supportingEvidence = [...competitorEvidence, ...customerEvidence];
+    const supportingEvidence = [...competitorEvidence, ...customerEvidence]
+      .sort((left, right) => left.id.localeCompare(right.id));
     const category = supportingEvidence[0].category;
     const comparison = supportingEvidence[0].comparison!;
     opportunities.push({
@@ -53,5 +108,8 @@ export function buildOpportunityMatrix(findings: EvidenceFinding[]): Opportunity
       confidence: conservativeConfidence(supportingEvidence),
     });
   }
-  return opportunities;
+  return opportunities.sort((left, right) =>
+    left.title.localeCompare(right.title) ||
+    left.evidenceIds.join("\u0000").localeCompare(right.evidenceIds.join("\u0000"))
+  );
 }

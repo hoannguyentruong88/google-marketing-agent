@@ -4,25 +4,194 @@ import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import { Credentials, Profile, loadConfig, loadCredentials, saveConfig, saveCredentials, configPaths } from "../core/config.js";
 import { DiscoveredAccount, discoverAccounts, liveDiscoverDeps } from "../core/discover.js";
+import { redactString } from "../core/redaction.js";
 import { signIn } from "./oauth.js";
 
 /** Everything that touches the network, browser or terminal, so tests can swap it. */
 export type InitDeps = {
   ask(question: string): Promise<string>;
+  askSecret(question: string): Promise<string>;
   signIn(clientId: string, clientSecret: string): Promise<string>;
   discover(creds: Credentials): Promise<DiscoveredAccount[]>;
   log(line: string): void;
   close(): void;
 };
 
+export interface SecretInputStream extends NodeJS.ReadableStream {
+  isTTY?: boolean;
+  isRaw?: boolean;
+  setRawMode?: (mode: boolean) => unknown;
+}
+
+export interface SecretOutputStream {
+  write(chunk: string): unknown;
+}
+
+/**
+ * Reads a secret from an interactive TTY without echoing characters.
+ * Fails closed on non-TTY streams or terminals lacking raw-mode support (never silently falls back to visible echo).
+ */
+export async function readSecretFromStream(
+  prompt: string,
+  input: SecretInputStream = stdin,
+  output: SecretOutputStream = stdout,
+): Promise<string> {
+  if (!input.isTTY || typeof input.setRawMode !== "function") {
+    throw new Error(
+      "Cannot read OAuth Client secret securely: an interactive TTY with hidden input support is required (refusing plaintext fallback).",
+    );
+  }
+
+  const wasRaw = Boolean(input.isRaw);
+  let rawModeRestored = false;
+  const restoreRawMode = () => {
+    if (rawModeRestored) return;
+    rawModeRestored = true;
+    try {
+      input.setRawMode?.(wasRaw);
+    } catch {
+      // Best-effort terminal mode restoration.
+    }
+  };
+
+  try {
+    input.setRawMode(true);
+  } catch {
+    throw new Error(
+      "Cannot enable hidden terminal input mode for OAuth Client secret (refusing plaintext fallback).",
+    );
+  }
+
+  try {
+    output.write(prompt);
+  } catch (err) {
+    restoreRawMode();
+    throw err;
+  }
+
+  return new Promise<string>((resolvePromise, rejectPromise) => {
+    const chars: string[] = [];
+    let settled = false;
+
+    const cleanup = () => {
+      input.removeListener("data", onData);
+      input.removeListener("error", onError);
+      input.removeListener("end", onEnd);
+      restoreRawMode();
+      try {
+        input.pause();
+      } catch {
+        // Best-effort pause.
+      }
+    };
+
+    const finish = (value: string) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      try {
+        output.write("\n");
+      } catch {
+        // Best-effort newline after secret capture.
+      }
+      resolvePromise(value);
+    };
+
+    const fail = (message: string, writeNewline = false) => {
+      if (settled) return;
+      settled = true;
+      chars.length = 0;
+      cleanup();
+      if (writeNewline) {
+        try {
+          output.write("\n");
+        } catch {
+          // Best-effort newline after cancellation.
+        }
+      }
+      rejectPromise(new Error(message));
+    };
+
+    const onError = () => {
+      fail("Failed to read OAuth Client secret from terminal.");
+    };
+
+    const onEnd = () => {
+      fail("Terminal input closed before OAuth Client secret entry completed.");
+    };
+
+    const onData = (chunk: string | Buffer) => {
+      const text = typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8");
+      for (let i = 0; i < text.length; i++) {
+        const ch = text[i];
+        const code = ch.charCodeAt(0);
+        if (ch === "\r" || ch === "\n") {
+          const secret = chars.join("");
+          chars.length = 0;
+          finish(secret);
+          return;
+        }
+        if (ch === "\u0003") {
+          fail("OAuth Client secret entry cancelled.", true);
+          return;
+        }
+        if (ch === "\u0004") {
+          const secret = chars.join("");
+          chars.length = 0;
+          finish(secret);
+          return;
+        }
+        if (ch === "\u0008" || ch === "\u007f") {
+          chars.pop();
+          continue;
+        }
+        if (ch === "\u001b") {
+          // Skip ANSI CSI escape sequences (e.g. arrow keys) without recording or echoing them.
+          if (i + 1 < text.length && text[i + 1] === "[") {
+            i += 2;
+            while (i < text.length && !(text.charCodeAt(i) >= 0x40 && text.charCodeAt(i) <= 0x7e)) {
+              i++;
+            }
+          }
+          continue;
+        }
+        if (code < 0x20) {
+          continue;
+        }
+        chars.push(ch);
+      }
+    };
+
+    input.on("data", onData);
+    input.on("error", onError);
+    input.on("end", onEnd);
+    input.resume();
+  });
+}
+
 export function liveInitDeps(): InitDeps {
-  const rl = createInterface({ input: stdin, output: stdout });
+  let rl: ReturnType<typeof createInterface> | undefined;
+  const ensureRl = () => {
+    rl ??= createInterface({ input: stdin, output: stdout });
+    return rl;
+  };
+  const closeRl = () => {
+    if (rl) {
+      rl.close();
+      rl = undefined;
+    }
+  };
   return {
-    ask: (q) => rl.question(q),
+    ask: (q) => ensureRl().question(q),
+    askSecret: async (q) => {
+      // Detach readline listeners before hidden raw-mode capture so keystrokes are never echoed.
+      closeRl();
+      return readSecretFromStream(q, stdin, stdout);
+    },
     signIn,
     discover: (c) => discoverAccounts(liveDiscoverDeps(c)),
-    log: console.log,
-    close: () => rl.close(),
+    log: (line) => console.log(redactString(line, { boundary: "cli_output" }).value),
+    close: closeRl,
   };
 }
 
@@ -97,7 +266,17 @@ export async function initCommand(flags: { serviceAccount?: string }, mk: () => 
     const reuse = existing && (await d.ask("Reuse the saved OAuth client? [Y/n] ")).trim().toLowerCase() !== "n";
     if (!reuse) d.log(SETUP_INTRO);
     const clientId = reuse ? existing!.clientId : (await d.ask("OAuth Client ID: ")).trim();
-    const clientSecret = reuse ? existing!.clientSecret : (await d.ask("OAuth Client secret: ")).trim();
+    let clientSecret: string;
+    if (reuse) {
+      clientSecret = existing!.clientSecret;
+    } else {
+      if (typeof d.askSecret !== "function") {
+        throw new Error(
+          "Cannot read OAuth Client secret securely: secure hidden input handler is unavailable (refusing plaintext fallback).",
+        );
+      }
+      clientSecret = (await d.askSecret("OAuth Client secret: ")).trim();
+    }
     if (!clientId || !clientSecret) throw new Error("Client ID and secret are required (see docs/setup.md)");
     const refreshToken = await d.signIn(clientId, clientSecret);
     // the service account is stored as a path only; the key file itself is never read or copied
