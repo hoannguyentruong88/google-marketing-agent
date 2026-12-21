@@ -598,7 +598,23 @@ describe("P3.1.2 Centralized Secret Redaction Production Integration", () => {
       }
       expect(cancelModes).toEqual([true, false]);
 
-      // 3. Non-TTY fails closed (never silently falls back to visible echo)
+      // 3. Stream error restores raw mode cleanly and rejects without leaking partial secret
+      const inputErr = new PassThrough() as PassThrough & SecretInputStream;
+      inputErr.isTTY = true;
+      inputErr.isRaw = false;
+      const errModes: boolean[] = [];
+      inputErr.setRawMode = (mode: boolean) => {
+        errModes.push(mode);
+        inputErr.isRaw = mode;
+        return inputErr;
+      };
+      const errPromise = readSecretFromStream("Secret: ", inputErr, { write: () => {} });
+      inputErr.write(FAKE_CLIENT_SECRET.slice(0, 8));
+      inputErr.emit("error", new Error("TTY read error"));
+      await expect(errPromise).rejects.toThrow(/Failed to read OAuth Client secret/i);
+      expect(errModes).toEqual([true, false]);
+
+      // 4. Non-TTY fails closed (never silently falls back to visible echo)
       const nonTty = new PassThrough() as PassThrough & SecretInputStream;
       nonTty.isTTY = false;
       await expect(readSecretFromStream("Secret: ", nonTty, { write: () => {} })).rejects.toThrow(/refusing plaintext fallback/i);
@@ -664,6 +680,60 @@ describe("P3.1.2 Centralized Secret Redaction Production Integration", () => {
         // Secret bytes remain unconsumed in the stream buffer
         const unread = input.read();
         expect(unread?.toString("utf8")).toBe(`${FAKE_CLIENT_SECRET}\r\n`);
+      }
+    });
+
+    it("R2: Ctrl+C rejects with cancellation, restores raw mode, removes listeners, and discards partial secret even if output.write throws EPIPE", async () => {
+      for (const initialRaw of [false, true]) {
+        const input = new PassThrough() as PassThrough & SecretInputStream;
+        input.isTTY = true;
+        input.isRaw = initialRaw;
+        const rawModes: boolean[] = [];
+        input.setRawMode = (mode: boolean) => {
+          rawModes.push(mode);
+          input.isRaw = mode;
+          return input;
+        };
+
+        const writtenChunks: string[] = [];
+        const epipe = Object.assign(new Error("write EPIPE"), { code: "EPIPE" });
+        const output = {
+          write(chunk: string) {
+            writtenChunks.push(chunk);
+            if (chunk === "\n") {
+              throw epipe;
+            }
+          },
+        };
+
+        const partialSecret = FAKE_CLIENT_SECRET.slice(0, 12);
+        const secretPromise = readSecretFromStream("OAuth Client secret: ", input, output);
+        expect(input.isRaw).toBe(true);
+        expect(input.listenerCount("data")).toBe(1);
+        expect(input.listenerCount("error")).toBe(1);
+        expect(input.listenerCount("end")).toBe(1);
+
+        input.write(`${partialSecret}\u0003`);
+
+        let caught: unknown;
+        let resolved: string | undefined;
+        try {
+          resolved = await secretPromise;
+        } catch (err) {
+          caught = err;
+        }
+
+        expect(resolved).toBeUndefined();
+        expect(caught).toBeInstanceOf(Error);
+        expect((caught as Error).message).toMatch(/OAuth Client secret entry cancelled/i);
+        expect(String(caught)).not.toContain(partialSecret);
+        expect(rawModes).toEqual([true, initialRaw]);
+        expect(input.isRaw).toBe(initialRaw);
+        expect(input.listenerCount("data")).toBe(0);
+        expect(input.listenerCount("error")).toBe(0);
+        expect(input.listenerCount("end")).toBe(0);
+        expect(writtenChunks).toEqual(["OAuth Client secret: ", "\n"]);
+        expect(writtenChunks.join("")).not.toContain(partialSecret);
       }
     });
   });

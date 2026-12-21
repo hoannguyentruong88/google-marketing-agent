@@ -50,53 +50,100 @@ export function fetchPinnedPublicPage(
     };
 
     let url: URL;
+    let validatedPlan: PinnedPublicRequestPlan;
     try {
       if (!plan || typeof plan !== "object") {
         finish({ status: "REJECTED", reason: "Request plan is missing" });
         return;
       }
-      url = normalizePublicHttpUrl(plan.url);
-      if (url.hostname !== plan.hostname || url.protocol !== plan.protocol ||
-          Number(url.port || (url.protocol === "https:" ? 443 : 80)) !== plan.port ||
-          plan.redirectMode !== "manual" ||
-          !plan.connectAddress ||
-          !Number.isSafeInteger(plan.timeoutMs) || plan.timeoutMs <= 0 || plan.timeoutMs > PUBLIC_FETCH_LIMITS.timeoutMs ||
-          !Number.isSafeInteger(plan.maxResponseBytes) || plan.maxResponseBytes <= 0 || plan.maxResponseBytes > PUBLIC_FETCH_LIMITS.maxBytes) {
+      // Single-read snapshot of caller-supplied fields to prevent hostile getter TOCTOU.
+      const planUrl = plan.url;
+      const planHostname = plan.hostname;
+      const planProtocol = plan.protocol;
+      const planPort = plan.port;
+      const planConnectAddress = plan.connectAddress;
+      const planHostHeader = plan.hostHeader;
+      const planTlsServername = plan.tlsServername;
+      const planRedirectMode = plan.redirectMode;
+      const planTimeoutMs = plan.timeoutMs;
+      const planMaxResponseBytes = plan.maxResponseBytes;
+
+      url = normalizePublicHttpUrl(planUrl);
+      const expectedPort = Number(url.port || (url.protocol === "https:" ? 443 : 80));
+      if (url.hostname !== planHostname || url.protocol !== planProtocol ||
+          expectedPort !== planPort ||
+          planRedirectMode !== "manual" ||
+          typeof planConnectAddress !== "string" || !planConnectAddress ||
+          !Number.isSafeInteger(planTimeoutMs) || planTimeoutMs <= 0 || planTimeoutMs > PUBLIC_FETCH_LIMITS.timeoutMs ||
+          !Number.isSafeInteger(planMaxResponseBytes) || planMaxResponseBytes <= 0 || planMaxResponseBytes > PUBLIC_FETCH_LIMITS.maxBytes) {
         finish({ status: "REJECTED", reason: "Request plan is inconsistent or exceeds security limits" });
         return;
       }
-      const dnsCheck = validateResolvedPublicAddresses([plan.connectAddress]);
+      if (typeof planHostHeader !== "string" || planHostHeader.length === 0 || /[\s\x00-\x1f\x7f]/.test(planHostHeader)) {
+        finish({ status: "REJECTED", reason: "Request plan hostHeader is missing or malformed" });
+        return;
+      }
+      if (planHostHeader !== url.host) {
+        finish({ status: "REJECTED", reason: "Request plan hostHeader does not match normalized URL host" });
+        return;
+      }
+      if (planProtocol === "https:") {
+        if (typeof planTlsServername !== "string" || planTlsServername.length === 0) {
+          finish({ status: "REJECTED", reason: "Request plan tlsServername is required for HTTPS requests" });
+          return;
+        }
+        if (/[\s\x00-\x1f\x7f]/.test(planTlsServername) || planTlsServername !== url.hostname) {
+          finish({ status: "REJECTED", reason: "Request plan tlsServername does not match normalized URL hostname" });
+          return;
+        }
+      } else if (planTlsServername !== undefined) {
+        finish({ status: "REJECTED", reason: "Request plan tlsServername is not permitted for HTTP requests" });
+        return;
+      }
+      const dnsCheck = validateResolvedPublicAddresses([planConnectAddress]);
       if (dnsCheck.status !== "ALLOW") {
         finish({ status: "REJECTED", reason: `Pinned connectAddress is not permitted: ${dnsCheck.reason}` });
         return;
       }
+      validatedPlan = {
+        url: planUrl,
+        hostname: planHostname,
+        protocol: planProtocol,
+        port: planPort,
+        connectAddress: planConnectAddress,
+        hostHeader: planHostHeader,
+        ...(planProtocol === "https:" ? { tlsServername: planTlsServername } : {}),
+        redirectMode: "manual",
+        timeoutMs: planTimeoutMs,
+        maxResponseBytes: planMaxResponseBytes,
+      };
     } catch (error) {
       finish({ status: "REJECTED", reason: error instanceof Error ? error.message : "Request plan URL is invalid" });
       return;
     }
 
     const started = performance.now();
-    const transport = plan.protocol === "https:" ? https : http;
+    const transport = validatedPlan.protocol === "https:" ? https : http;
     const request = transport.request({
-      protocol: plan.protocol,
-      hostname: plan.hostname,
-      port: plan.port,
+      protocol: validatedPlan.protocol,
+      hostname: validatedPlan.hostname,
+      port: validatedPlan.port,
       method: "GET",
       path: url.pathname + url.search,
-      headers: { Host: plan.hostHeader, Accept: "text/html, application/json, text/plain" },
+      headers: { Host: validatedPlan.hostHeader, Accept: "text/html, application/json, text/plain" },
       agent: false,
-      ...(plan.protocol === "https:" ? { servername: plan.tlsServername ?? plan.hostname, ...(tlsOptions.ca ? { ca: tlsOptions.ca } : {}) } : {}),
+      ...(validatedPlan.protocol === "https:" ? { servername: validatedPlan.tlsServername!, ...(tlsOptions.ca ? { ca: tlsOptions.ca } : {}) } : {}),
       // Ignore the resolver's hostname lookup and return the validated address.
       lookup: ((_hostname: string, options: number | { family?: number; hints?: number; all?: boolean },
         callback: ((error: NodeJS.ErrnoException | null, address: string, family: number) => void) |
           ((error: NodeJS.ErrnoException | null, addresses: Array<{ address: string; family: number }>) => void)) => {
         if (typeof options === "object" && options.all) {
           (callback as (error: NodeJS.ErrnoException | null, addresses: Array<{ address: string; family: number }>) => void)(
-            null, [{ address: plan.connectAddress, family: 4 }],
+            null, [{ address: validatedPlan.connectAddress, family: 4 }],
           );
         } else {
           (callback as (error: NodeJS.ErrnoException | null, address: string, family: number) => void)(
-            null, plan.connectAddress, 4,
+            null, validatedPlan.connectAddress, 4,
           );
         }
       }) as never,
@@ -120,7 +167,7 @@ export function fetchPinnedPublicPage(
           return;
         }
         declaredContentLength = Number(rawLength);
-        if (!Number.isSafeInteger(declaredContentLength) || declaredContentLength > plan.maxResponseBytes) {
+        if (!Number.isSafeInteger(declaredContentLength) || declaredContentLength > validatedPlan.maxResponseBytes) {
           request.destroy();
           finish({ status: "REJECTED", reason: "Declared Content-Length exceeds the configured byte limit" });
           return;
@@ -129,7 +176,7 @@ export function fetchPinnedPublicPage(
       incoming.on("data", (chunk: Buffer | string) => {
         const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
         bodyBytes += buffer.length;
-        if (bodyBytes > plan.maxResponseBytes) {
+        if (bodyBytes > validatedPlan.maxResponseBytes) {
           request.destroy(new Error("Response body exceeds the configured byte limit"));
           finish({ status: "REJECTED", reason: "Response body exceeds the configured byte limit" });
           return;
@@ -146,8 +193,8 @@ export function fetchPinnedPublicPage(
           return;
         }
       const response: PinnedTransportResponse = {
-          requestedUrl: plan.url,
-          responseUrl: plan.url,
+          requestedUrl: validatedPlan.url,
+          responseUrl: validatedPlan.url,
           connectedAddress,
           statusCode: incoming.statusCode ?? 0,
           elapsedMs: performance.now() - started,
@@ -155,10 +202,10 @@ export function fetchPinnedPublicPage(
           ...(declaredContentLength === undefined ? {} : { declaredContentLength }),
           ...(typeof incoming.headers["content-type"] === "string"
             ? { contentType: incoming.headers["content-type"] } : {}),
-          ...(plan.protocol === "https:" ? { tlsAuthorized } : {}),
+          ...(validatedPlan.protocol === "https:" ? { tlsAuthorized } : {}),
           redirectCount: 0,
         };
-        const validation = validatePinnedTransportResponse(plan, response);
+        const validation = validatePinnedTransportResponse(validatedPlan, response);
         if (validation.status !== "ACCEPT") {
           finish({ status: "REJECTED", reason: validation.reason });
           return;
@@ -167,8 +214,8 @@ export function fetchPinnedPublicPage(
       });
     });
 
-    deadline = setTimeout(() => request.destroy(new Error("Request timed out")), plan.timeoutMs);
-    request.setTimeout(plan.timeoutMs, () => {
+    deadline = setTimeout(() => request.destroy(new Error("Request timed out")), validatedPlan.timeoutMs);
+    request.setTimeout(validatedPlan.timeoutMs, () => {
       request.destroy(new Error("Request timed out"));
     });
     request.on("error", (error) => finish({

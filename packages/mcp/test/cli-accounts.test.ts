@@ -45,21 +45,24 @@ describe("commands (temp config dir, injected deps)", () => {
     vi.restoreAllMocks();
   });
 
-  const deps = (answers: string[], logs: string[] = []): InitDeps => ({
-    ask: async () => answers.shift() ?? "",
+  const deps = (answers: string[], logs: string[] = [], secrets: string[] = []): InitDeps => ({
+    ask: vi.fn(async () => answers.shift() ?? ""),
+    askSecret: vi.fn(async () => secrets.shift() ?? ""),
     signIn: vi.fn(async () => "REFRESH-SECRET"),
     discover: async () => [
       { id: "900", name: "Agency MCC", manager: true, currency: "EUR", timezone: "UTC" },
       { id: "111", name: "Shop One", manager: false, currency: "EUR", timezone: "Europe/Berlin", loginCustomerId: "900" },
     ],
     log: (l) => logs.push(l),
-    close: () => {},
+    close: vi.fn(() => {}),
   });
 
   it("init signs in, writes 0600 files, read-only profiles, discovered currency, no invented geos, no secrets printed", async () => {
     const logs: string[] = [];
-    const d = deps(["cid", "CLIENT-SECRET", "1", "", "123456", "", ""], logs);
+    const d = deps(["cid", "1", "", "123456", "", ""], logs, ["CLIENT-SECRET"]);
     expect(await initCommand({}, () => d)).toBe(0);
+    expect(d.askSecret).toHaveBeenCalledWith("OAuth Client secret: ");
+    expect((d.ask as ReturnType<typeof vi.fn>).mock.calls.flat().some((q) => String(q).includes("Client secret"))).toBe(false);
     expect(d.signIn).toHaveBeenCalledWith("cid", "CLIENT-SECRET");
     const cfgPath = process.env.GOOGLE_MARKETING_AGENT_CONFIG!;
     for (const f of [cfgPath, join(cfgPath, "..", "credentials.json")]) expect(statSync(f).mode & 0o777).toBe(0o600);
@@ -77,7 +80,7 @@ describe("commands (temp config dir, injected deps)", () => {
     const dir = mkdtempSync(join(tmpdir(), "gma-sa-"));
     const key = join(dir, "key.json");
     writeFileSync(key, '{"private_key":"KEY-CONTENTS"}');
-    await initCommand({ serviceAccount: key }, () => deps(["cid", "sec", "1", "", "", "", ""]));
+    await initCommand({ serviceAccount: key }, () => deps(["cid", "1", "", "", "", ""], [], ["sec"]));
     const raw = readFileSync(join(process.env.GOOGLE_MARKETING_AGENT_CONFIG!, "..", "credentials.json"), "utf8");
     expect(JSON.parse(raw).serviceAccountKey).toBe(key);
     expect(raw).not.toContain("KEY-CONTENTS");
@@ -126,12 +129,43 @@ describe("commands (temp config dir, injected deps)", () => {
     const cwd = process.cwd();
     process.chdir(dir);
     try {
-      await initCommand({ serviceAccount: "k.json" }, () => deps(["cid", "sec", "1", "", "", "", ""]));
+      await initCommand({ serviceAccount: "k.json" }, () => deps(["cid", "1", "", "", "", ""], [], ["sec"]));
     } finally {
       process.chdir(cwd);
     }
     const saved = JSON.parse(readFileSync(join(process.env.GOOGLE_MARKETING_AGENT_CONFIG!, "..", "credentials.json"), "utf8"));
     expect(saved.serviceAccountKey).toBe(realpathSync(join(dir, "k.json")));
+  });
+
+  it("R2: fails closed without falling back to ask or calling signIn when secure askSecret is missing or fails", async () => {
+    // 1. Runtime missing askSecret (bypassing TypeScript) must fail closed and never call ask for secret or signIn
+    const missingSecretDeps = deps(["cid", "SHOULD_NEVER_BE_READ_AS_SECRET"]);
+    (missingSecretDeps as unknown as Record<string, unknown>).askSecret = undefined;
+    await expect(initCommand({}, () => missingSecretDeps)).rejects.toThrow(/refusing plaintext fallback/i);
+    expect(missingSecretDeps.signIn).not.toHaveBeenCalled();
+    expect(missingSecretDeps.close).toHaveBeenCalled();
+    expect(
+      (missingSecretDeps.ask as ReturnType<typeof vi.fn>).mock.calls
+        .flat()
+        .some((q) => String(q).includes("Client secret")),
+    ).toBe(false);
+
+    // 2. When askSecret rejects (e.g., non-TTY / raw mode unavailable), signIn does not proceed
+    const failingSecretDeps = deps(["cid"]);
+    failingSecretDeps.askSecret = vi.fn(async () => {
+      throw new Error("Cannot read OAuth Client secret securely: an interactive TTY with hidden input support is required");
+    });
+    await expect(initCommand({}, () => failingSecretDeps)).rejects.toThrow(/interactive TTY/i);
+    expect(failingSecretDeps.signIn).not.toHaveBeenCalled();
+    expect(failingSecretDeps.close).toHaveBeenCalled();
+  });
+
+  it("R2: preserves saved-credential reuse without invoking askSecret", async () => {
+    saveCredentials({ clientId: "saved-cid", clientSecret: "saved-secret", refreshToken: "old-refresh" });
+    const d = deps(["y", "1", "", "", "", ""], [], ["UNEXPECTED-NEW-SECRET"]);
+    expect(await initCommand({}, () => d)).toBe(0);
+    expect(d.askSecret).not.toHaveBeenCalled();
+    expect(d.signIn).toHaveBeenCalledWith("saved-cid", "saved-secret");
   });
 });
 

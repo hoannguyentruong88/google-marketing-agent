@@ -10,7 +10,7 @@ import { signIn } from "./oauth.js";
 /** Everything that touches the network, browser or terminal, so tests can swap it. */
 export type InitDeps = {
   ask(question: string): Promise<string>;
-  askSecret?(question: string): Promise<string>;
+  askSecret(question: string): Promise<string>;
   signIn(clientId: string, clientSecret: string): Promise<string>;
   discover(creds: Credentials): Promise<DiscoveredAccount[]>;
   log(line: string): void;
@@ -97,11 +97,18 @@ export async function readSecretFromStream(
       resolvePromise(value);
     };
 
-    const fail = (message: string) => {
+    const fail = (message: string, writeNewline = false) => {
       if (settled) return;
       settled = true;
       chars.length = 0;
       cleanup();
+      if (writeNewline) {
+        try {
+          output.write("\n");
+        } catch {
+          // Best-effort newline after cancellation.
+        }
+      }
       rejectPromise(new Error(message));
     };
 
@@ -125,8 +132,7 @@ export async function readSecretFromStream(
           return;
         }
         if (ch === "\u0003") {
-          output.write("\n");
-          fail("OAuth Client secret entry cancelled.");
+          fail("OAuth Client secret entry cancelled.", true);
           return;
         }
         if (ch === "\u0004") {
@@ -260,8 +266,17 @@ export async function initCommand(flags: { serviceAccount?: string }, mk: () => 
     const reuse = existing && (await d.ask("Reuse the saved OAuth client? [Y/n] ")).trim().toLowerCase() !== "n";
     if (!reuse) d.log(SETUP_INTRO);
     const clientId = reuse ? existing!.clientId : (await d.ask("OAuth Client ID: ")).trim();
-    const askSecret = d.askSecret ?? d.ask;
-    const clientSecret = reuse ? existing!.clientSecret : (await askSecret("OAuth Client secret: ")).trim();
+    let clientSecret: string;
+    if (reuse) {
+      clientSecret = existing!.clientSecret;
+    } else {
+      if (typeof d.askSecret !== "function") {
+        throw new Error(
+          "Cannot read OAuth Client secret securely: secure hidden input handler is unavailable (refusing plaintext fallback).",
+        );
+      }
+      clientSecret = (await d.askSecret("OAuth Client secret: ")).trim();
+    }
     if (!clientId || !clientSecret) throw new Error("Client ID and secret are required (see docs/setup.md)");
     const refreshToken = await d.signIn(clientId, clientSecret);
     // the service account is stored as a path only; the key file itself is never read or copied
