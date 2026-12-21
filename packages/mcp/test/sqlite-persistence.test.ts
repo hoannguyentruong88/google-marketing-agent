@@ -11,7 +11,10 @@ import {
   CURRENT_SCHEMA_VERSION,
   PersistenceError,
   SqlitePersistenceStore,
+  applySchemaMigrations,
+  getSchemaVersion,
   type OperationRecord,
+  type SqliteDriver,
 } from "../src/core/persistence/index.js";
 
 const execFileAsync = promisify(execFile);
@@ -80,10 +83,10 @@ describe("P3.2.1 SQLite WAL persistence core", () => {
         expect(reopened.schemaVersion).toBe(CURRENT_SCHEMA_VERSION);
         expect(reopened.getCurrentFencingToken()).toBe(1);
         const migrations = reopened.driver
-          .prepare<{ version: number; name: string }>(`SELECT version, name FROM schema_migrations`)
+          .prepare<{ version: number; name: string }>(`SELECT version, name FROM schema_migrations ORDER BY version ASC`)
           .all();
-        expect(migrations).toHaveLength(1);
-        expect(migrations[0].version).toBe(1);
+        expect(migrations).toHaveLength(CURRENT_SCHEMA_VERSION);
+        expect(migrations.map((m) => m.version)).toEqual([1, 2]);
       } finally {
         reopened.close();
       }
@@ -914,6 +917,609 @@ describe("P3.2.1 SQLite WAL persistence core", () => {
       // Raw DB bytes must not contain poisonedSecret anywhere.
       const rawDisk = readFileSync(dbPath).toString("latin1");
       expect(rawDisk).not.toContain(poisonedSecret);
+    });
+  });
+
+  describe("F-16: SQLite account isolation across shared database files", () => {
+    it("isolates reads, transitions, snapshots, events, and recovery inspection between Store A (alpha) and Store B (beta)", () => {
+      const dir = makeTempDir();
+      const dbPath = join(dir, "shared-isolation.sqlite");
+      const storeA = new SqlitePersistenceStore({ alias: "alpha", dbPath });
+      const storeB = new SqlitePersistenceStore({ alias: "beta", dbPath });
+
+      try {
+        const createdA = storeA.beginOperationIntent({
+          opId: "op-alpha-001",
+          product: "ads",
+          tool: "ads_mutate",
+          summary: "Alpha budget update",
+          idempotencyKey: "idem-alpha-only",
+          requestPayload: { campaignId: "1001" },
+          snapshots: [
+            {
+              entity: "campaign",
+              resourceName: "customers/100/campaigns/1001",
+              values: { status: "ENABLED" },
+            },
+          ],
+        });
+
+        const baselineOpA = storeA.getOperation(createdA.operation.opId)!;
+        const baselineEventsA = storeA.listOperationEvents(createdA.operation.opId);
+        const baselineSnapsA = storeA.getSnapshots(createdA.operation.opId);
+        expect(baselineOpA.account).toBe("alpha");
+        expect(baselineEventsA).toHaveLength(1);
+        expect(baselineSnapsA).toHaveLength(1);
+
+        // 1. Store B cannot read Store A's operation or idempotency-key record.
+        expect(storeB.getOperation(createdA.operation.opId)).toBeUndefined();
+        expect(storeB.getOperationByIdempotencyKey("idem-alpha-only")).toBeUndefined();
+        expect(storeB.listOperations()).toEqual([]);
+        expect(storeB.listInFlightOperations()).toEqual([]);
+        expect(storeB.inspectRecoveryState().inFlightOperations).toEqual([]);
+
+        // 2. Store B cannot read Store A's events or snapshots.
+        expect(storeB.listOperationEvents(createdA.operation.opId)).toEqual([]);
+        expect(storeB.getSnapshots(createdA.operation.opId)).toEqual([]);
+
+        // 3. Store B cannot transition Store A's operation even with valid opId, fencingToken, and expectedVersion.
+        expect(() =>
+          storeB.transitionOperation({
+            opId: createdA.operation.opId,
+            fencingToken: createdA.fencing.token,
+            expectedVersion: createdA.operation.version,
+            toState: "IN_FLIGHT",
+            detail: { attemptedBy: "beta" },
+          }),
+        ).toThrowError(expect.objectContaining({ code: "NOT_FOUND" }));
+
+        // 4. Store B cannot attach snapshots to Store A's operation even with valid opId, fencingToken, and expectedVersion.
+        expect(() =>
+          storeB.recordSnapshot({
+            opId: createdA.operation.opId,
+            fencingToken: createdA.fencing.token,
+            expectedVersion: createdA.operation.version,
+            entity: "campaign",
+            resourceName: "customers/100/campaigns/1001",
+            values: { status: "HIJACKED" },
+          }),
+        ).toThrowError(expect.objectContaining({ code: "NOT_FOUND" }));
+
+        // 5. Store A's operation, events, and snapshots remain completely unchanged after every rejected Store B call.
+        expect(storeA.getOperation(createdA.operation.opId)).toEqual(baselineOpA);
+        expect(storeA.listOperationEvents(createdA.operation.opId)).toEqual(baselineEventsA);
+        expect(storeA.getSnapshots(createdA.operation.opId)).toEqual(baselineSnapsA);
+
+        // 6. SQL trigger prevents reassigning account ownership directly.
+        expect(() =>
+          storeA.driver
+            .prepare(`UPDATE operations SET account = 'beta' WHERE op_id = ?`)
+            .run(createdA.operation.opId),
+        ).toThrow(/OPERATIONS_ACCOUNT_IMMUTABLE/);
+
+        // 7. Existing same-account lifecycle continues to work normally for both Store A and Store B.
+        const snapA = storeA.recordSnapshot({
+          opId: createdA.operation.opId,
+          fencingToken: createdA.fencing.token,
+          expectedVersion: 1,
+          entity: "campaign_budget",
+          resourceName: "customers/100/campaignBudgets/2001",
+          values: { amountMicros: 5_000_000 },
+        });
+        expect(snapA.operation.version).toBe(2);
+
+        const inFlightA = storeA.transitionOperation({
+          opId: createdA.operation.opId,
+          fencingToken: createdA.fencing.token,
+          expectedVersion: 2,
+          toState: "IN_FLIGHT",
+        });
+        expect(inFlightA.state).toBe("IN_FLIGHT");
+
+        const appliedA = storeA.transitionOperation({
+          opId: createdA.operation.opId,
+          fencingToken: createdA.fencing.token,
+          expectedVersion: 3,
+          toState: "APPLIED",
+          resultPayload: { ok: true },
+        });
+        expect(appliedA.state).toBe("APPLIED");
+        expect(storeA.listOperationEvents(createdA.operation.opId)).toHaveLength(4);
+        expect(storeA.getSnapshots(createdA.operation.opId)).toHaveLength(2);
+        // Store B still sees nothing for Store A's terminal operation.
+        expect(storeB.getOperation(createdA.operation.opId)).toBeUndefined();
+        expect(storeB.listOperationEvents(createdA.operation.opId)).toEqual([]);
+        expect(storeB.getSnapshots(createdA.operation.opId)).toEqual([]);
+      } finally {
+        storeB.close({ checkpointOnClose: false });
+        storeA.close();
+      }
+    });
+
+    it("enforces account-scoped idempotency keys and rejects cross-account duplicate opIds without leaking data", () => {
+      const dir = makeTempDir();
+      const dbPath = join(dir, "shared-keys.sqlite");
+      const storeA = new SqlitePersistenceStore({ alias: "alpha", dbPath });
+      const storeB = new SqlitePersistenceStore({ alias: "beta", dbPath });
+
+      try {
+        // 1. Both accounts can independently use the same idempotencyKey without colliding.
+        const opA = storeA.beginOperationIntent({
+          opId: "op-0001-shared-idem",
+          product: "ads",
+          tool: "ads_mutate",
+          summary: "Alpha confidential campaign update",
+          idempotencyKey: "shared-idem-key",
+        });
+        const opB = storeB.beginOperationIntent({
+          opId: "op-0002-shared-idem",
+          product: "gtm",
+          tool: "gtm_publish",
+          summary: "Beta op",
+          idempotencyKey: "shared-idem-key",
+        });
+
+        expect(storeA.getOperationByIdempotencyKey("shared-idem-key")?.opId).toBe(opA.operation.opId);
+        expect(storeA.getOperationByIdempotencyKey("shared-idem-key")?.account).toBe("alpha");
+        expect(storeB.getOperationByIdempotencyKey("shared-idem-key")?.opId).toBe(opB.operation.opId);
+        expect(storeB.getOperationByIdempotencyKey("shared-idem-key")?.account).toBe("beta");
+
+        // 2. Same-account duplicate idempotencyKey is rejected and references only that account's opId.
+        let dupA: unknown;
+        try {
+          storeA.beginOperationIntent({
+            product: "ads",
+            tool: "ads_mutate",
+            summary: "Alpha dup",
+            idempotencyKey: "shared-idem-key",
+          });
+        } catch (err) {
+          dupA = err;
+        }
+        expect(dupA).toBeInstanceOf(PersistenceError);
+        expect((dupA as PersistenceError).code).toBe("DUPLICATE_OPERATION");
+        expect((dupA as PersistenceError).details?.existingOpId).toBe(opA.operation.opId);
+
+        let dupB: unknown;
+        try {
+          storeB.beginOperationIntent({
+            product: "gtm",
+            tool: "gtm_publish",
+            summary: "Beta dup",
+            idempotencyKey: "shared-idem-key",
+          });
+        } catch (err) {
+          dupB = err;
+        }
+        expect(dupB).toBeInstanceOf(PersistenceError);
+        expect((dupB as PersistenceError).code).toBe("DUPLICATE_OPERATION");
+        expect((dupB as PersistenceError).details?.existingOpId).toBe(opB.operation.opId);
+
+        // 3. Duplicate opId across accounts is rejected by PRIMARY KEY semantics without mutating A or advancing fencing token.
+        const tokenBeforeDupOp = storeA.getCurrentFencingToken();
+        let dupOpErr: unknown;
+        try {
+          storeB.beginOperationIntent({
+            opId: opA.operation.opId,
+            product: "gtm",
+            tool: "gtm_publish",
+            summary: "Beta colliding opId",
+          });
+        } catch (err) {
+          dupOpErr = err;
+        }
+        expect(dupOpErr).toBeInstanceOf(PersistenceError);
+        expect((dupOpErr as PersistenceError).code).toBe("DUPLICATE_OPERATION");
+        expect((dupOpErr as Error).message).not.toContain("alpha");
+        expect((dupOpErr as Error).message).not.toContain("Alpha confidential");
+        expect(storeA.getCurrentFencingToken()).toBe(tokenBeforeDupOp);
+        expect(storeA.getOperation(opA.operation.opId)?.summary).toBe("Alpha confidential campaign update");
+
+        // 4. Multiple NULL idempotency keys remain permitted for each account.
+        const nullB1 = storeB.beginOperationIntent({ product: "ga4", tool: "ga4_set_key_event", summary: "Null idem 1" });
+        const nullB2 = storeB.beginOperationIntent({ product: "ga4", tool: "ga4_set_key_event", summary: "Null idem 2" });
+        expect(nullB1.operation.opId).not.toBe(nullB2.operation.opId);
+      } finally {
+        storeB.close({ checkpointOnClose: false });
+        storeA.close();
+      }
+    });
+
+    it("migrates an existing v1 SQLite database to v2 atomically while preserving rows, triggers, and foreign keys", () => {
+      const dir = makeTempDir();
+      const dbPath = join(dir, "legacy-v1.sqlite");
+
+      // Build a genuine v1 schema database with pre-existing alpha operation, event, and snapshot.
+      const v1Driver = new BetterSqlite3Driver({ filepath: dbPath });
+      try {
+        v1Driver.exec(`
+          CREATE TABLE schema_migrations (
+            version INTEGER PRIMARY KEY,
+            name TEXT NOT NULL,
+            applied_at TEXT NOT NULL
+          );
+          CREATE TABLE fencing_state (
+            singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+            current_token INTEGER NOT NULL DEFAULT 0 CHECK (current_token >= 0),
+            updated_at TEXT NOT NULL
+          );
+          CREATE TABLE operations (
+            op_id TEXT PRIMARY KEY,
+            account TEXT NOT NULL,
+            product TEXT NOT NULL CHECK (product IN ('ads', 'gtm', 'ga4')),
+            tool TEXT NOT NULL,
+            summary TEXT NOT NULL,
+            state TEXT NOT NULL,
+            fencing_token INTEGER NOT NULL CHECK (fencing_token >= 0),
+            version INTEGER NOT NULL DEFAULT 1 CHECK (version >= 1),
+            idempotency_key TEXT UNIQUE,
+            request_payload_json TEXT,
+            result_payload_json TEXT,
+            error_json TEXT,
+            redacted INTEGER NOT NULL DEFAULT 0 CHECK (redacted IN (0, 1)),
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+          );
+          CREATE TABLE operation_events (
+            event_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            op_id TEXT NOT NULL REFERENCES operations(op_id) ON DELETE RESTRICT,
+            fencing_token INTEGER NOT NULL CHECK (fencing_token >= 0),
+            from_state TEXT,
+            to_state TEXT NOT NULL,
+            event_type TEXT NOT NULL,
+            detail_json TEXT,
+            created_at TEXT NOT NULL
+          );
+          CREATE TABLE snapshots (
+            snapshot_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            op_id TEXT NOT NULL REFERENCES operations(op_id) ON DELETE RESTRICT,
+            entity TEXT NOT NULL,
+            resource_name TEXT NOT NULL,
+            values_json TEXT NOT NULL,
+            contains_redacted INTEGER NOT NULL DEFAULT 0 CHECK (contains_redacted IN (0, 1)),
+            created_at TEXT NOT NULL
+          );
+          INSERT INTO schema_migrations VALUES (1, 'initial_p3_2_1_persistence_core', '2026-01-01T00:00:00.000Z');
+          INSERT INTO fencing_state VALUES (1, 1, '2026-01-01T00:00:00.000Z');
+          INSERT INTO operations VALUES (
+            'v1-op-alpha', 'alpha', 'ads', 'ads_mutate', 'Existing v1 op', 'APPLIED',
+            1, 2, 'shared-v1-idem', '{"a":1}', '{"ok":true}', NULL, 0,
+            '2026-01-01T00:00:00.000Z', '2026-01-01T00:01:00.000Z'
+          );
+          INSERT INTO operation_events (op_id, fencing_token, from_state, to_state, event_type, detail_json, created_at)
+          VALUES ('v1-op-alpha', 1, NULL, 'APPLIED', 'V1_APPLIED', NULL, '2026-01-01T00:01:00.000Z');
+          INSERT INTO snapshots (op_id, entity, resource_name, values_json, contains_redacted, created_at)
+          VALUES ('v1-op-alpha', 'campaign', 'customers/1/campaigns/1', '{"status":"ENABLED"}', 0, '2026-01-01T00:00:00.000Z');
+        `);
+      } finally {
+        v1Driver.close();
+      }
+
+      // Opening with SqlitePersistenceStore migrates v1 -> v2 cleanly.
+      const storeA = new SqlitePersistenceStore({ alias: "alpha", dbPath });
+      const storeB = new SqlitePersistenceStore({ alias: "beta", dbPath });
+      try {
+        expect(storeA.schemaVersion).toBe(2);
+        expect(Number(storeA.driver.pragma("foreign_keys", { simple: true }))).toBe(1);
+        expect(String(storeA.driver.pragma("integrity_check", { simple: true }))).toBe("ok");
+
+        // Pre-existing v1 data is preserved for alpha and hidden from beta.
+        expect(storeA.getOperation("v1-op-alpha")?.summary).toBe("Existing v1 op");
+        expect(storeA.listOperationEvents("v1-op-alpha")).toHaveLength(1);
+        expect(storeA.getSnapshots("v1-op-alpha")).toHaveLength(1);
+        expect(storeB.getOperation("v1-op-alpha")).toBeUndefined();
+        expect(storeB.getOperationByIdempotencyKey("shared-v1-idem")).toBeUndefined();
+
+        // After v2 migration, beta can independently use the same idempotency key.
+        const betaOp = storeB.beginOperationIntent({
+          product: "gtm",
+          tool: "gtm_publish",
+          summary: "Beta reuses v1 idem key under its own account",
+          idempotencyKey: "shared-v1-idem",
+        });
+        expect(betaOp.operation.account).toBe("beta");
+        expect(storeB.getOperationByIdempotencyKey("shared-v1-idem")?.opId).toBe(betaOp.operation.opId);
+        expect(storeA.getOperationByIdempotencyKey("shared-v1-idem")?.opId).toBe("v1-op-alpha");
+
+        // Terminal immutability trigger and FK enforcement remain active after migration.
+        expect(() =>
+          storeA.driver.prepare(`UPDATE operations SET state = 'IN_FLIGHT' WHERE op_id = 'v1-op-alpha'`).run(),
+        ).toThrowError(expect.objectContaining({ code: "TERMINAL_IMMUTABLE" }));
+        expect(() =>
+          storeA.driver
+            .prepare(
+              `INSERT INTO operation_events (op_id, fencing_token, from_state, to_state, event_type, detail_json, created_at)
+               VALUES ('nonexistent-op', 1, NULL, 'IN_FLIGHT', 'BAD_FK', NULL, '2026-01-01T00:00:00.000Z')`,
+            )
+            .run(),
+        ).toThrow(/FOREIGN KEY/i);
+      } finally {
+        storeB.close({ checkpointOnClose: false });
+        storeA.close();
+      }
+    });
+
+    it("rolls back v1 -> v2 migration atomically on injected failure after operations rebuild, restores PRAGMA foreign_keys, preserves v1 data/schema, and retries cleanly", () => {
+      for (const initialFk of [1, 0] as const) {
+        const dir = makeTempDir();
+        const dbPath = join(dir, `v1-fail-fk${initialFk}.sqlite`);
+
+        // 1. Seed a valid v1 schema database with existing operation, event, and snapshot.
+        const seedDriver = new BetterSqlite3Driver({ filepath: dbPath });
+        try {
+          seedDriver.exec(`
+            CREATE TABLE schema_migrations (
+              version INTEGER PRIMARY KEY,
+              name TEXT NOT NULL,
+              applied_at TEXT NOT NULL
+            );
+            CREATE TABLE fencing_state (
+              singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+              current_token INTEGER NOT NULL DEFAULT 0 CHECK (current_token >= 0),
+              updated_at TEXT NOT NULL
+            );
+            CREATE TABLE operations (
+              op_id TEXT PRIMARY KEY,
+              account TEXT NOT NULL,
+              product TEXT NOT NULL CHECK (product IN ('ads', 'gtm', 'ga4')),
+              tool TEXT NOT NULL,
+              summary TEXT NOT NULL,
+              state TEXT NOT NULL,
+              fencing_token INTEGER NOT NULL CHECK (fencing_token >= 0),
+              version INTEGER NOT NULL DEFAULT 1 CHECK (version >= 1),
+              idempotency_key TEXT UNIQUE,
+              request_payload_json TEXT,
+              result_payload_json TEXT,
+              error_json TEXT,
+              redacted INTEGER NOT NULL DEFAULT 0 CHECK (redacted IN (0, 1)),
+              created_at TEXT NOT NULL,
+              updated_at TEXT NOT NULL
+            );
+            CREATE TABLE operation_events (
+              event_id INTEGER PRIMARY KEY AUTOINCREMENT,
+              op_id TEXT NOT NULL REFERENCES operations(op_id) ON DELETE RESTRICT,
+              fencing_token INTEGER NOT NULL CHECK (fencing_token >= 0),
+              from_state TEXT,
+              to_state TEXT NOT NULL,
+              event_type TEXT NOT NULL,
+              detail_json TEXT,
+              created_at TEXT NOT NULL
+            );
+            CREATE TABLE snapshots (
+              snapshot_id INTEGER PRIMARY KEY AUTOINCREMENT,
+              op_id TEXT NOT NULL REFERENCES operations(op_id) ON DELETE RESTRICT,
+              entity TEXT NOT NULL,
+              resource_name TEXT NOT NULL,
+              values_json TEXT NOT NULL,
+              contains_redacted INTEGER NOT NULL DEFAULT 0 CHECK (contains_redacted IN (0, 1)),
+              created_at TEXT NOT NULL
+            );
+            INSERT INTO schema_migrations VALUES (1, 'initial_p3_2_1_persistence_core', '2026-01-01T00:00:00.000Z');
+            INSERT INTO fencing_state VALUES (1, 1, '2026-01-01T00:00:00.000Z');
+            INSERT INTO operations VALUES (
+              'v1-op-rollback', 'alpha', 'ads', 'ads_mutate', 'Preserved v1 op', 'APPLIED',
+              1, 2, 'v1-rollback-idem', '{"k":1}', '{"ok":true}', NULL, 0,
+              '2026-01-01T00:00:00.000Z', '2026-01-01T00:01:00.000Z'
+            );
+            INSERT INTO operation_events (op_id, fencing_token, from_state, to_state, event_type, detail_json, created_at)
+            VALUES ('v1-op-rollback', 1, NULL, 'APPLIED', 'V1_EVENT', NULL, '2026-01-01T00:01:00.000Z');
+            INSERT INTO snapshots (op_id, entity, resource_name, values_json, contains_redacted, created_at)
+            VALUES ('v1-op-rollback', 'campaign', 'customers/1/campaigns/9', '{"status":"ENABLED"}', 0, '2026-01-01T00:00:00.000Z');
+          `);
+        } finally {
+          seedDriver.close();
+        }
+
+        // 2. Open driver with configured initial foreign_keys state and inject a crash strictly AFTER operations_v2 rebuild runs.
+        const realDriver = new BetterSqlite3Driver({ filepath: dbPath });
+        let rebuildExecutedBeforeFault = false;
+        try {
+          realDriver.pragma(initialFk === 1 ? "foreign_keys = ON" : "foreign_keys = OFF");
+          expect(Number(realDriver.pragma("foreign_keys", { simple: true }))).toBe(initialFk);
+
+          const faultyDriver: SqliteDriver = {
+            get filepath() { return realDriver.filepath; },
+            get open() { return realDriver.open; },
+            get inTransaction() { return realDriver.inTransaction; },
+            prepare: (sql) => realDriver.prepare(sql),
+            pragma: (source, options) => realDriver.pragma(source, options),
+            transactionImmediate: (fn) => realDriver.transactionImmediate(fn),
+            backup: (dest) => realDriver.backup(dest),
+            checkpoint: (mode) => realDriver.checkpoint(mode),
+            enforceFilePermissions: () => realDriver.enforceFilePermissions(),
+            close: (opts) => realDriver.close(opts),
+            exec(sql: string) {
+              realDriver.exec(sql);
+              if (sql.includes("CREATE TABLE operations_v2")) {
+                // Verify the rebuild actually ran inside the open BEGIN IMMEDIATE transaction before injecting failure.
+                expect(realDriver.inTransaction).toBe(true);
+                const rebuiltDdl = realDriver
+                  .prepare<{ sql: string }>(`SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'operations'`)
+                  .get()?.sql ?? "";
+                expect(rebuiltDdl).toContain("UNIQUE (account, idempotency_key)");
+                rebuildExecutedBeforeFault = true;
+                throw new Error("SIMULATED_MIGRATION_CRASH_AFTER_REBUILD");
+              }
+            },
+          };
+
+          expect(() => applySchemaMigrations(faultyDriver)).toThrow("SIMULATED_MIGRATION_CRASH_AFTER_REBUILD");
+          expect(rebuildExecutedBeforeFault).toBe(true);
+
+          // 3. Verify complete rollback, intact v1 data/schema, no version 2 record, no operations_v2 leftover, and restored PRAGMA foreign_keys.
+          expect(realDriver.inTransaction).toBe(false);
+          expect(Number(realDriver.pragma("foreign_keys", { simple: true }))).toBe(initialFk);
+          expect(getSchemaVersion(realDriver)).toBe(1);
+          expect(
+            realDriver.prepare<{ version: number }>(`SELECT version FROM schema_migrations ORDER BY version ASC`).all(),
+          ).toEqual([{ version: 1 }]);
+          expect(
+            realDriver.prepare<{ name: string }>(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'operations_v2'`).get(),
+          ).toBeUndefined();
+          const postRollbackDdl = realDriver
+            .prepare<{ sql: string }>(`SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'operations'`)
+            .get()?.sql ?? "";
+          expect(postRollbackDdl).toContain("idempotency_key TEXT UNIQUE");
+          expect(postRollbackDdl).not.toContain("UNIQUE (account, idempotency_key)");
+          expect(
+            realDriver.prepare<{ op_id: string; summary: string }>(`SELECT op_id, summary FROM operations`).all(),
+          ).toEqual([{ op_id: "v1-op-rollback", summary: "Preserved v1 op" }]);
+          expect(
+            realDriver.prepare<{ op_id: string; event_type: string }>(`SELECT op_id, event_type FROM operation_events`).all(),
+          ).toEqual([{ op_id: "v1-op-rollback", event_type: "V1_EVENT" }]);
+          expect(
+            realDriver.prepare<{ op_id: string; entity: string }>(`SELECT op_id, entity FROM snapshots`).all(),
+          ).toEqual([{ op_id: "v1-op-rollback", entity: "campaign" }]);
+          expect(String(realDriver.pragma("integrity_check", { simple: true }))).toBe("ok");
+        } finally {
+          realDriver.close();
+        }
+
+        // 4. Reopening the database and retrying migration succeeds cleanly without data loss or schema artifacts.
+        const storeA = new SqlitePersistenceStore({ alias: "alpha", dbPath });
+        const storeB = new SqlitePersistenceStore({ alias: "beta", dbPath });
+        try {
+          expect(storeA.schemaVersion).toBe(2);
+          expect(Number(storeA.driver.pragma("foreign_keys", { simple: true }))).toBe(1);
+          expect(String(storeA.driver.pragma("integrity_check", { simple: true }))).toBe("ok");
+          expect(
+            storeA.driver.prepare<{ name: string }>(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'operations_v2'`).get(),
+          ).toBeUndefined();
+          expect(storeA.getOperation("v1-op-rollback")?.summary).toBe("Preserved v1 op");
+          expect(storeA.listOperationEvents("v1-op-rollback")).toHaveLength(1);
+          expect(storeA.getSnapshots("v1-op-rollback")).toHaveLength(1);
+          expect(storeB.getOperation("v1-op-rollback")).toBeUndefined();
+
+          const retryBeta = storeB.beginOperationIntent({
+            product: "gtm",
+            tool: "gtm_publish",
+            summary: "Beta op after retried migration",
+            idempotencyKey: "v1-rollback-idem",
+          });
+          expect(retryBeta.operation.account).toBe("beta");
+        } finally {
+          storeB.close({ checkpointOnClose: false });
+          storeA.close();
+        }
+      }
+    });
+
+    it("rolls back v1 -> v2 migration atomically when PRAGMA foreign_key_check detects violations after rebuild, restores foreign_keys, and succeeds after repair", () => {
+      const dir = makeTempDir();
+      const dbPath = join(dir, "v1-fk-violation.sqlite");
+
+      const seedDriver = new BetterSqlite3Driver({ filepath: dbPath });
+      try {
+        seedDriver.pragma("foreign_keys = OFF");
+        seedDriver.exec(`
+          CREATE TABLE schema_migrations (
+            version INTEGER PRIMARY KEY,
+            name TEXT NOT NULL,
+            applied_at TEXT NOT NULL
+          );
+          CREATE TABLE fencing_state (
+            singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+            current_token INTEGER NOT NULL DEFAULT 0 CHECK (current_token >= 0),
+            updated_at TEXT NOT NULL
+          );
+          CREATE TABLE operations (
+            op_id TEXT PRIMARY KEY,
+            account TEXT NOT NULL,
+            product TEXT NOT NULL CHECK (product IN ('ads', 'gtm', 'ga4')),
+            tool TEXT NOT NULL,
+            summary TEXT NOT NULL,
+            state TEXT NOT NULL,
+            fencing_token INTEGER NOT NULL CHECK (fencing_token >= 0),
+            version INTEGER NOT NULL DEFAULT 1 CHECK (version >= 1),
+            idempotency_key TEXT UNIQUE,
+            request_payload_json TEXT,
+            result_payload_json TEXT,
+            error_json TEXT,
+            redacted INTEGER NOT NULL DEFAULT 0 CHECK (redacted IN (0, 1)),
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+          );
+          CREATE TABLE operation_events (
+            event_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            op_id TEXT NOT NULL REFERENCES operations(op_id) ON DELETE RESTRICT,
+            fencing_token INTEGER NOT NULL CHECK (fencing_token >= 0),
+            from_state TEXT,
+            to_state TEXT NOT NULL,
+            event_type TEXT NOT NULL,
+            detail_json TEXT,
+            created_at TEXT NOT NULL
+          );
+          CREATE TABLE snapshots (
+            snapshot_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            op_id TEXT NOT NULL REFERENCES operations(op_id) ON DELETE RESTRICT,
+            entity TEXT NOT NULL,
+            resource_name TEXT NOT NULL,
+            values_json TEXT NOT NULL,
+            contains_redacted INTEGER NOT NULL DEFAULT 0 CHECK (contains_redacted IN (0, 1)),
+            created_at TEXT NOT NULL
+          );
+          INSERT INTO schema_migrations VALUES (1, 'initial_p3_2_1_persistence_core', '2026-01-01T00:00:00.000Z');
+          INSERT INTO fencing_state VALUES (1, 1, '2026-01-01T00:00:00.000Z');
+          INSERT INTO operations VALUES (
+            'v1-op-valid', 'alpha', 'ads', 'ads_mutate', 'Valid v1 op', 'APPLIED',
+            1, 2, 'v1-fk-idem', NULL, NULL, NULL, 0,
+            '2026-01-01T00:00:00.000Z', '2026-01-01T00:01:00.000Z'
+          );
+          INSERT INTO operation_events (op_id, fencing_token, from_state, to_state, event_type, detail_json, created_at)
+          VALUES ('v1-op-valid', 1, NULL, 'APPLIED', 'VALID_EVENT', NULL, '2026-01-01T00:01:00.000Z');
+          INSERT INTO operation_events (op_id, fencing_token, from_state, to_state, event_type, detail_json, created_at)
+          VALUES ('missing-parent-op', 1, NULL, 'IN_FLIGHT', 'ORPHAN_EVENT', NULL, '2026-01-01T00:02:00.000Z');
+          INSERT INTO snapshots (op_id, entity, resource_name, values_json, contains_redacted, created_at)
+          VALUES ('v1-op-valid', 'campaign', 'customers/1/campaigns/2', '{"status":"ENABLED"}', 0, '2026-01-01T00:00:00.000Z');
+        `);
+      } finally {
+        seedDriver.close();
+      }
+
+      const driver = new BetterSqlite3Driver({ filepath: dbPath });
+      try {
+        expect(Number(driver.pragma("foreign_keys", { simple: true }))).toBe(1);
+        expect(() => applySchemaMigrations(driver)).toThrowError(
+          expect.objectContaining({ code: "MIGRATION_FAILED" }),
+        );
+
+        // Transaction rolled back completely; PRAGMA foreign_keys restored to ON; schema stays at v1 cleanly.
+        expect(driver.inTransaction).toBe(false);
+        expect(Number(driver.pragma("foreign_keys", { simple: true }))).toBe(1);
+        expect(getSchemaVersion(driver)).toBe(1);
+        expect(
+          driver.prepare<{ version: number }>(`SELECT version FROM schema_migrations ORDER BY version ASC`).all(),
+        ).toEqual([{ version: 1 }]);
+        expect(
+          driver.prepare<{ name: string }>(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'operations_v2'`).get(),
+        ).toBeUndefined();
+        expect(
+          driver.prepare<{ op_id: string }>(`SELECT op_id FROM operations`).all(),
+        ).toEqual([{ op_id: "v1-op-valid" }]);
+        expect(
+          driver.prepare<{ op_id: string }>(`SELECT op_id FROM snapshots`).all(),
+        ).toEqual([{ op_id: "v1-op-valid" }]);
+
+        // Repair the corrupt orphan row and verify retry succeeds cleanly.
+        driver.prepare(`DELETE FROM operation_events WHERE op_id = 'missing-parent-op'`).run();
+      } finally {
+        driver.close();
+      }
+
+      const retried = new SqlitePersistenceStore({ alias: "alpha", dbPath });
+      try {
+        expect(retried.schemaVersion).toBe(2);
+        expect(Number(retried.driver.pragma("foreign_keys", { simple: true }))).toBe(1);
+        expect(String(retried.driver.pragma("integrity_check", { simple: true }))).toBe("ok");
+        expect(
+          retried.driver.prepare<{ name: string }>(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'operations_v2'`).get(),
+        ).toBeUndefined();
+        expect(retried.getOperation("v1-op-valid")?.summary).toBe("Valid v1 op");
+        expect(retried.listOperationEvents("v1-op-valid")).toHaveLength(1);
+        expect(retried.getSnapshots("v1-op-valid")).toHaveLength(1);
+      } finally {
+        retried.close();
+      }
     });
   });
 });

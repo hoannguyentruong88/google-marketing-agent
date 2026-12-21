@@ -12,9 +12,13 @@
 | Phase P0 Commit | `f591a9a8464ded744e6abf5cc9bb08e1022093d2` (CI run `50598760366` — `test: success`) |
 | Phase P1 Commits | `8850bc9b591469a0c376b3c1ef77736c561482ed`, `b15311fcb189779f3c8e196bc9f920a854572b27` (CI run `50601481080` — `test: success`) |
 | Phase P2 Commit | `a93877be11d114a99d91ef8ac6b37bb9efd9f0f8` (CI run `50602306379` — `test: success`) |
+| P0 Lockfile Commit | `7e450d99f2d831fe581122ad63b1eda615462cf1` (non-force `package-lock.json` remediation, pushed to PR #13) |
+| P3.1 Redaction Commit | `e82992d8fa8896ad71b0e952e4aa02d9f0717390` (centralized secret redaction across application boundaries) |
+| P3.2.1 SQLite Core Commit | `96891021338b0e4f8c1c225b70076aca0a65db00` (standalone SQLite WAL persistence core with `better-sqlite3@12.9.0`) |
+| R1/R2 Hardening Commit | `b2c8b11d14be1024624a828338b08deb713635f6` (pinned Host/SNI pre-network validation + mandatory hidden OAuth secret input; CI run `50741635961` — `test: success`) |
 | Code Findings Remediated (`F-01`–`F-15`) | **15 / 15 `FIXED_AND_VERIFIED`** (local build/tests + dist PoC verification + Linux GitHub Actions CI) |
-| Dependency Lockfile Remediation (`npm audit fix`) | **`FIXED_NOT_FULLY_VERIFIED`** (verified locally: prod advisories `19 -> 12`, `0 critical / 0 high`; `package-lock.json` patch could not be pushed over MCP due to 159 KB payload size and interactive GCM auth — see Section 4) |
-| P3 Production Operational Readiness | **`NOT_READY` / `NOT_VERIFIED_IN_PRODUCTION`** (9 operational controls remain outside this library's scope — see Section 5) |
+| Dependency Lockfile Audit (`F-17`, local Windows audit at `b2c8b11d`) | **Local Windows audit against unmodified lockfile (`Node v22.22.2`, `npm 10.9.7`):** Production (`npm audit --omit=dev`): **0 critical, 0 high, 12 moderate, 0 low (12 total)**; All deps (`npm audit --json`): **2 critical (dev-only), 0 high, 13 moderate (12 prod + 1 dev-only), 0 low (15 total)**. P0 lockfile update `7e450d99` is pushed; Linux CI run `50741635961` verified `npm ci`, `npm run build`, and `npm test` only (did not run `npm audit`). Remaining advisories require SemVer-major upgrades (see Section 4). |
+| P3 Production Operational Readiness (`F-18`) | **`PARTIAL` / `NOT_VERIFIED_IN_PRODUCTION`** (4 `PARTIAL`, 4 `NOT_IMPLEMENTED`, 1 `NOT_VERIFIED_IN_PRODUCTION`; Competitor Intelligence still lacks durable persistence integration — see Section 5) |
 
 ---
 
@@ -37,7 +41,16 @@
 | F-13 | P2 | LOW | `FIXED_AND_VERIFIED` | `a93877be11d114a99d91ef8ac6b37bb9efd9f0f8` | `50602306379` (`test: success`) |
 | F-14 | P2 | LOW | `FIXED_AND_VERIFIED` | `a93877be11d114a99d91ef8ac6b37bb9efd9f0f8` | `50602306379` (`test: success`) |
 | F-15 | P2 | LOW | `FIXED_AND_VERIFIED` | `a93877be11d114a99d91ef8ac6b37bb9efd9f0f8` | `50602306379` (`test: success`) |
-| Deps | P0 | CRITICAL/HIGH | `FIXED_NOT_FULLY_VERIFIED` | Local patch verified; remote lockfile unpushed | N/A (local verification only) |
+| Deps | P0 | CRITICAL/HIGH (Prod) | `FIXED_LOCALLY_AUDITED` (P0 lockfile pushed in `7e450d99`; local Windows `npm audit` at `b2c8b11d` shows 0 critical/high prod, 12 moderate prod + 3 dev-only remaining requiring SemVer-major upgrades) | `7e450d99f2d831fe581122ad63b1eda615462cf1` (locally re-audited at `b2c8b11d14be1024624a828338b08deb713635f6`) | `50741635961` (`npm ci`/`build`/`test` only; CI does not run `npm audit`) |
+
+### Follow-Up PR #13 Review Findings (`F-16` through `F-19`)
+
+| ID | Scope | Status | Summary |
+|---|---|---|---|
+| F-16 | SQLite account isolation (`sqlite-store.ts`, `schema.ts`) | `IMPLEMENTED_LOCALLY` (pending commit & Linux CI) | Enforces `account = this.alias` at SQL boundaries on all operation/event/snapshot reads and writes, adds v1 -> v2 migration for `UNIQUE(account, idempotency_key)` and `trg_operations_account_immutable`, and adds cross-account regression tests. |
+| F-17 | Dependency audit & report accuracy (`docs/remediation-v1.60.md`) | `UPDATED_LOCALLY` | Executed `npm ci`, `npm audit --omit=dev`, and `npm audit --json` locally on Windows against the unmodified lockfile at `b2c8b11d`; clearly separated local audit evidence from Linux CI run `50741635961` (`npm ci`/`build`/`test` only; no `npm audit`) and corrected stale advisory claims in Section 4 without modifying lockfile/dependencies. |
+| F-18 | P3 readiness report accuracy (`docs/remediation-v1.60.md`) | `UPDATED_LOCALLY` | Reconciled all 9 P3 controls in Section 5 against actual source code (`PARTIAL` vs `NOT_IMPLEMENTED` vs `NOT_VERIFIED_IN_PRODUCTION`). |
+| F-19 | Backup/restore `fsync` durability (`sqlite-store.ts`) | `BACKLOG_NOT_IMPLEMENTED` | Tracked explicitly as a separate hardening backlog item (not implemented in this pass — see Section 5.1). |
 
 ---
 
@@ -209,92 +222,106 @@
 
 ---
 
-## 4. Dependency Security Audit (Before / After & Remaining Advisories)
+## 4. Dependency Security Audit (Local Windows Audit at `b2c8b11d14be1024624a828338b08deb713635f6`)
 
-Status: **`FIXED_NOT_FULLY_VERIFIED`** (verified locally with non-force `npm audit fix`; `package-lock.json` is not yet pushed to remote).
+Status: **P0 Critical/High production remediation lockfile update committed and pushed** (`7e450d99f2d831fe581122ad63b1eda615462cf1`).
 
-### Local Non-Force `npm audit fix` Verification (`npm audit --omit=dev`)
+**Evidence Boundary (Local Windows Audit vs. GitHub Actions Linux CI):**
+- **Local Windows audit evidence:** `npm ci`, `npm audit --omit=dev`, `npm audit --omit=dev --json`, and `npm audit --json` were executed **locally on Windows** (`Node v22.22.2`, `npm 10.9.7`) against the unmodified lockfile at `HEAD b2c8b11d14be1024624a828338b08deb713635f6`. Under that local audit, adding `better-sqlite3@12.9.0` in `96891021` introduced **0** new advisories.
+- **GitHub Actions Linux CI evidence:** Run `50741635961` (`test: success` on `ubuntu-latest`, Node 20) verified `npm ci`, `npm run build`, and `npm test` on Linux at `b2c8b11d14be1024624a828338b08deb713635f6`, **but did not execute `npm audit`**. Accordingly, the dependency advisory counts below are **local Windows audit evidence only** and are **not** independently verified by Linux CI.
 
-| Metric | Before (`0bfc9f69`) | After Local `npm audit fix` (Non-Force) | Remote Branch Status |
-|---|---:|---:|---|
-| Critical (Production) | 1 (`cross-spawn`) | **0** | Unpushed (1 remaining on remote) |
-| High (Production) | 2 (`body-parser`, `follow-redirects`) | **0** | Unpushed (2 remaining on remote) |
-| Moderate (Production) | 16 | **12** | Unpushed (16 remaining on remote) |
-| Total Production Advisories | **19** | **12** | **19 on remote until lockfile is pushed** |
+### Local Audit Output (`HEAD b2c8b11d14be1024624a828338b08deb713635f6`, Windows)
 
-**SemVer-Compatible Package Updates Verified Locally (8 packages, zero breaking changes, `npm audit fix` without `--force`):**
-- `cross-spawn`: `7.0.6 -> 7.1.2` (Critical — fixed)
-- `body-parser`: `2.3.0 -> 2.4.0` (High — fixed)
-- `follow-redirects`: `1.16.1 -> 1.16.3` (High — fixed)
-- `qs`: `6.16.0 -> 6.17.2` (Moderate — fixed)
-- `hono`: `4.13.13 -> 4.13.27` (Moderate — fixed)
-- `@hono/node-server`: `2.1.5 -> 2.1.13` (Moderate — fixed)
-- `fast-uri`: `3.1.8 -> 3.1.9` (Moderate — fixed)
-- `vite` (devDependency): `7.3.7 -> 7.3.8` (Critical dev — fixed)
+Commands executed locally on Windows against the unmodified lockfile (`Node v22.22.2`, `npm 10.9.7`):
+- `npm ci` — **Exit `0`** (326 packages added, 328 audited)
+- `npm audit --omit=dev` / `npm audit --omit=dev --json` — **Exit `1`** (12 moderate production advisories)
+- `npm audit --json` — **Exit `1`** (15 total advisories: 2 critical dev-only, 13 moderate)
 
-**Why `package-lock.json` Remains Unpushed on Remote:**
-`package-lock.json` is ~159 KB (~4,200 lines). In this automated environment, local `git push` requires interactive Windows Git Credential Manager authentication, and the GitHub MCP `push_files` tool requires passing the complete file content in a single JSON argument (unsafe/impractical for a 159 KB lockfile without truncation risk). Rather than truncating or fabricating `package-lock.json`, a human maintainer with git push access should run:
-```bash
-npm audit fix
-npm run build && npm test
-git add package-lock.json && git commit -m "chore(deps): apply non-force npm audit fix for critical/high advisories" && git push
-```
+| Severity | Production (`npm audit --omit=dev`) | Dev-Only Delta | Total (`npm audit --json`) |
+|---|---:|---:|---:|
+| Critical | **0** | 2 (`vitest`, `tinypool`) | **2** |
+| High | **0** | 0 | **0** |
+| Moderate | **12** | 1 (`@vitest/mocker`) | **13** |
+| Low | **0** | 0 | **0** |
+| Info | **0** | 0 | **0** |
+| **Total** | **12** | **3** | **15** |
 
-### Remaining 12 Unresolved Moderate Production Advisories (Require Breaking Major Upgrades — Not Auto-Forced)
+**Historical P0 Non-Force Updates Already Pushed (`7e450d99f2d831fe581122ad63b1eda615462cf1`):**
+- `cross-spawn`: `7.0.6 -> 7.1.2` (Critical prod — resolved)
+- `body-parser`: `2.3.0 -> 2.4.0` (High prod — resolved)
+- `follow-redirects`: `1.16.1 -> 1.16.3` (High prod — resolved)
+- `qs`: `6.16.0 -> 6.17.2`, `hono`: `4.13.13 -> 4.13.27`, `@hono/node-server`: `2.1.5 -> 2.1.13`, `fast-uri`: `3.1.8 -> 3.1.9` (Moderate prod — resolved)
+- `vite` (devDependency): `7.3.7 -> 7.3.8` (Critical dev — resolved)
 
-| Package | Severity | Upstream Dependency Path | Why Unresolved (No `--force` Used) |
-|---|---|---|---|
-| `glob` | moderate | `google-ads-api -> google-gax -> rimraf -> glob` | Requires breaking major upgrade `google-ads-api@23 -> 26.1.0` (`isSemVerMajor: true`) |
-| `minimatch` | moderate | `google-ads-api -> google-gax -> rimraf -> glob -> minimatch` | Same breaking major upgrade (`google-ads-api@26.1.0`) |
-| `rimraf` | moderate | `google-ads-api -> google-gax -> rimraf` | Same breaking major upgrade (`google-ads-api@26.1.0`) |
-| `gaxios` | moderate | `google-ads-api -> google-gax / gcp-metadata -> gaxios` | Pulled via `rimraf`/`uuid` transitive trees under `google-ads-api@23` & `googleapis@144` |
-| `gcp-metadata` | moderate | `google-ads-api -> google-gax -> gcp-metadata -> gaxios` | Same transitive chain |
-| `google-gax` | moderate | `google-ads-api -> google-ads-node / google-gax` | Same breaking major upgrade (`google-ads-api@26.1.0`) |
-| `google-ads-node` | moderate | `google-ads-api -> google-ads-node` | Same breaking major upgrade (`google-ads-api@26.1.0`) |
-| `google-ads-api` | moderate | Direct dependency (`packages/mcp/package.json`) | Requires planned major migration `23 -> 26.1.0` |
-| `stream-json` | moderate | `google-ads-api -> stream-json` (advisories `1164823`, `1241262`, `1241263`) | Requires planned major migration `google-ads-api@26.1.0` |
-| `uuid` | moderate | `googleapis -> googleapis-common -> uuid` (advisory `1119441`) | Requires breaking major upgrade `googleapis@144 -> 191.0.0` |
-| `googleapis-common` | moderate | `googleapis -> googleapis-common` | Same breaking major upgrade (`googleapis@191.0.0`) |
-| `googleapis` | moderate | Direct dependency (`packages/mcp/package.json`) | Requires planned major migration `144 -> 191.0.0` |
+### Remaining 12 Production Advisories (`npm audit --omit=dev`, All Moderate)
 
-*(Dev-only remaining advisories in `vitest` / `tinypool` / `@vitest/mocker` require breaking major upgrade `vitest@3.2 -> 5.1` and do not ship in production runtime dependencies.)*
+All 12 remaining production advisories trace to two direct dependencies in `packages/mcp/package.json` (`google-ads-api@^23.0.0` and `googleapis@^144.0.0`) whose underlying leaf advisories require SemVer-major upgrades (`google-ads-api@26.1.0` and `googleapis@191.0.0`):
+
+| Package | Severity | Scope | Direct / Transitive | Dependency Path & Advisories | Fix Without Major Upgrade? |
+|---|---|---|---|---|---|
+| `google-ads-api` | moderate | Production | Direct (`packages/mcp/package.json`) | Direct -> `google-ads-node`, `google-gax`, `stream-json` | No (`google-ads-api@26.1.0`, `isSemVerMajor: true`) |
+| `google-ads-node` | moderate | Production | Transitive | `google-ads-api -> google-ads-node -> google-gax` | No (leaf `glob`/`minimatch`/`rimraf` require `google-ads-api@26.1.0`; npm reports `fixAvailable: true` on intermediate node only) |
+| `google-gax` | moderate | Production | Transitive | `google-ads-api -> google-gax -> rimraf` | No (`google-ads-api@26.1.0`, `isSemVerMajor: true`) |
+| `rimraf` | moderate | Production | Transitive | `google-ads-api -> google-gax -> rimraf -> glob` | No (`google-ads-api@26.1.0`, `isSemVerMajor: true`) |
+| `glob` | moderate | Production | Transitive | `google-ads-api -> google-gax -> rimraf -> glob` (`GHSA-3g3m-2fjr-6pw4`, `GHSA-c6wh-w8c3-cv3g`, `minimatch`) | No (`google-ads-api@26.1.0`, `isSemVerMajor: true`) |
+| `minimatch` | moderate | Production | Transitive | `google-ads-api -> google-gax -> rimraf -> glob -> minimatch` (`GHSA-g3hv-75wg-m249`, `GHSA-c859-jr93-m5j4`) | No (`google-ads-api@26.1.0`, `isSemVerMajor: true`) |
+| `gaxios` | moderate | Production | Transitive | `google-ads-api -> google-gax / gcp-metadata -> gaxios` (via `rimraf`, `uuid`) | No (leaves `rimraf`/`uuid` require `google-ads-api@26.1.0` / `googleapis@191.0.0`; npm reports `fixAvailable: true` on intermediate node only) |
+| `gcp-metadata` | moderate | Production | Transitive | `google-ads-api -> google-gax -> gcp-metadata -> gaxios` | No (depends on `gaxios`; npm reports `fixAvailable: true` on intermediate node only) |
+| `stream-json` | moderate | Production | Transitive | `google-ads-api -> stream-json` (`GHSA-528h-pc64-c93x`, `GHSA-hqr4-qq8f-hg3x`, `GHSA-mjw6-4jj6-33hc`) | No (`google-ads-api@26.1.0`, `isSemVerMajor: true`) |
+| `googleapis` | moderate | Production | Direct (`packages/mcp/package.json`) | Direct -> `googleapis-common` | No (`googleapis@191.0.0`, `isSemVerMajor: true`) |
+| `googleapis-common` | moderate | Production | Transitive | `googleapis -> googleapis-common -> uuid` | No (`googleapis@191.0.0`, `isSemVerMajor: true`) |
+| `uuid` | moderate | Production | Transitive | `googleapis -> googleapis-common -> uuid` (`GHSA-w5hq-g745-h8pq`) | No (`googleapis@191.0.0`, `isSemVerMajor: true`) |
+
+### Remaining 3 Dev-Only Advisories (`npm audit --json`, Excluded From Runtime Package)
+
+| Package | Severity | Scope | Direct / Transitive | Dependency Path & Advisories | Fix Without Major Upgrade? |
+|---|---|---|---|---|---|
+| `vitest` | **critical** | Dev-only | Direct (`packages/mcp/package.json`) | Direct -> `tinypool`, `@vitest/mocker`, `GHSA-82fw-gwwq-j7x9` | No (`vitest@5.1.2`, `isSemVerMajor: true`) |
+| `tinypool` | **critical** | Dev-only | Transitive | `vitest -> tinypool` (`GHSA-5gmw-xhrv-c9v3`, `GHSA-85c8-ppgw-ccpr`) | No (`vitest@5.1.2`, `isSemVerMajor: true`) |
+| `@vitest/mocker` | moderate | Dev-only | Transitive | `vitest -> @vitest/mocker` (`GHSA-82fw-gwwq-j7x9`, `GHSA-qxg6-89mg-rqv8`) | No (`vitest@5.1.2`, `isSemVerMajor: true`) |
 
 ---
 
-## 5. P3 Production-Readiness Assessment
+## 5. P3 Production-Readiness Assessment (Verified Against Code)
 
-The Competitor Intelligence package is a **deterministic, stateless analysis and verification library**. The following 9 P3 operational controls are **not implemented in this repository** and remain required before deploying this code into an automated multi-tenant production service:
+Classification scale: `IMPLEMENTED` | `PARTIAL` | `NOT_IMPLEMENTED` | `NOT_VERIFIED_IN_PRODUCTION`.
 
-| P3 Operational Control | Status | Current Limitation & Production Requirement |
-|---|---|---|
-| 1. Atomic, rollback-protected persistence | `NOT_IMPLEMENTED` | Snapshot histories, findings, and checkpoints are in-memory structures only. Production requires ACID/CAS durable storage with atomic compare-and-swap writes. |
-| 2. Immutable historical checkpoints | `NOT_IMPLEMENTED` | `createSnapshotHistoryCheckpoint` and `verifyCompetitorSnapshotHistory` provide cryptographic verification primitives, but checkpoint custody must be persisted in an external write-once/WORM or independently authorized store. |
-| 3. KMS / HSM key custody & rotation | `NOT_IMPLEMENTED` | Ed25519 keys are passed as PEM strings by callers. Production must delegate signing to Cloud KMS / HSM with automated rotation and revocation distribution. |
-| 4. Outbound rate limiting & concurrency control | `NOT_IMPLEMENTED` | `fetchPinnedPublicPage` executes a single bounded request. Production crawlers must add per-host rate limits, global concurrency semaphores, circuit breakers, and `robots.txt`/compliance policies. |
-| 5. DNS rebinding & hostile-network testing | `NOT_VERIFIED_IN_PRODUCTION` | Unit tests verify IP pinning with mocked/local sockets; live hostile-network, split-horizon DNS, IPv6-only/dual-stack, and real-CA MITM testing have not been executed in a staging network. |
-| 6. Proxy environment isolation | `NOT_IMPLEMENTED` | Node `http`/`https` transport must be deployed in an egress-firewalled network namespace with `HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY` scrubbed or routed through an SSRF-safe egress proxy. |
-| 7. Structured audit logging & observability | `NOT_IMPLEMENTED` | Library functions return structured values/errors without emitting OpenTelemetry traces, metrics, or tamper-evident operational audit logs. |
-| 8. Secret redaction | `NOT_IMPLEMENTED` | No global log/telemetry scrubber exists at the host/service layer to strip OAuth tokens, PEM keys, or customer PII from unexpected exception logs. |
-| 9. Interruption recovery & idempotent resume | `NOT_IMPLEMENTED` | No job queue, checkpointed workflow runner, or idempotency-key deduplication layer exists for crash recovery mid-run. |
+**Scope note:** The Competitor Intelligence modules (`packages/mcp/src/competitor-intelligence/*`) remain a **stateless analysis and verification library** with **zero imports of `core/persistence`**. Standalone P3.2.1 SQLite persistence (`packages/mcp/src/core/persistence/*`) and P3.1 centralized secret redaction (`packages/mcp/src/core/redaction.ts`) exist at the MCP package core layer, with concrete integration boundaries documented below.
+
+| P3 Operational Control | Status | Code Evidence | Remaining Production Limitations |
+|---|---|---|---|
+| 1. Atomic, rollback-protected persistence | `PARTIAL` | `packages/mcp/src/core/persistence/` (`sqlite-driver.ts`, `schema.ts`, `sqlite-store.ts`, `types.ts`) provides SQLite WAL (`journal_mode=WAL`, `synchronous=FULL`, `foreign_keys=ON`, `busy_timeout`), short `BEGIN IMMEDIATE` transactions, monotonic fencing tokens, CAS `version` checks, SQLite immutability/account-isolation triggers (`F-16`), legacy JSONL import, and verified online backup/restore. | **Not integrated into Competitor Intelligence** (findings, snapshot histories, and checkpoints remain caller-supplied in memory). **Not integrated into live Ads/GTM/GA4 write paths** (`core/changelog.ts` still uses `appendFileSync` JSONL). Backup/restore lacks explicit `fsync` durability (`F-19` backlog). |
+| 2. Immutable historical checkpoints | `NOT_IMPLEMENTED` | `historical-snapshots.ts` (`createSnapshotHistoryCheckpoint`, `verifyCompetitorSnapshotHistory`) and `key-registry-checkpoint.ts` provide verification primitives only. | No external write-once/WORM or independently authorized checkpoint storage exists in this repository. |
+| 3. KMS / HSM key custody & rotation | `NOT_IMPLEMENTED` | `integrity.ts`, `key-lifecycle-integrity.ts`, `key-registry-snapshot.ts` accept caller-supplied Ed25519 PEM strings. | No Cloud KMS/HSM signing delegation, automated key rotation, or remote revocation distribution exists. |
+| 4. Outbound rate limiting & concurrency control | `NOT_IMPLEMENTED` | `pinned-http-client.ts` bounds one request (`timeoutMs`, `maxResponseBytes`, manual redirects); `url-safety.ts` exports static `PUBLIC_FETCH_LIMITS` constants only. | No runtime per-host rate limiter, global concurrency semaphore, circuit breaker, or `robots.txt` compliance engine exists. |
+| 5. DNS rebinding & hostile-network testing | `NOT_VERIFIED_IN_PRODUCTION` | `pinned-http-client.ts` & `pinned-transport.ts` enforce pre-connection URL/Host/port/TLS-SNI validation (`R1`), TOCTOU single-read snapshotting, public IPv4 DNS validation, custom `lookup` IP pinning, and post-response peer/TLS checks. | Verified only with local loopback servers and test-generated certificates; live hostile-network, split-horizon DNS, IPv6/dual-stack, and real-CA MITM testing have not been executed in a staging/production network. |
+| 6. Proxy environment isolation | `NOT_IMPLEMENTED` | `pinned-http-client.ts` uses Node `http`/`https` with `agent: false` and custom `lookup`. | No egress-firewalled network namespace, `HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY` scrubbing, or SSRF-safe egress proxy isolation is provisioned. |
+| 7. Structured audit logging & observability | `PARTIAL` | `core/changelog.ts` writes sanitized per-account JSONL; `core/persistence/sqlite-store.ts` persists append-only `operation_events` and `snapshots` protected by SQLite `BEFORE UPDATE`/`BEFORE DELETE` triggers. | No OpenTelemetry traces/metrics, no centralized structured operational logging sink, no cryptographic tamper-evident log chaining/signing, and SQLite audit tables are not yet wired into live mutation handlers. |
+| 8. Secret redaction | `PARTIAL` | **Application boundaries `IMPLEMENTED`:** centralized engine (`core/redaction.ts`) integrated into MCP tool responses (`core/tool.ts`), error formatting (`core/errors.ts`, `src/index.ts`), CLI & OAuth (`src/cli.ts`, `cli/accounts.ts`, `cli/init.ts` mandatory hidden TTY input + Ctrl+C/EPIPE cleanup, `cli/oauth.ts`, `core/doctor.ts`), changelog/rollback (`core/changelog.ts`, `core/snapshot.ts`), SQLite persistence (`core/persistence/sqlite-store.ts`), and Competitor Intelligence direct report exports (`report.ts`, `report-exports.ts`). | **Host-level telemetry/logging `NOT_IMPLEMENTED`:** no process-wide crash-dump scrubber, third-party native/SDK stderr filter, or host-layer observability/telemetry redaction pipeline exists outside these application boundaries. |
+| 9. Interruption recovery & idempotent resume | `PARTIAL` | `core/persistence/sqlite-store.ts` implements durable intent states (`INTENT_RECORDED`, `IN_FLIGHT`, `OUTCOME_UNKNOWN`), account-scoped `idempotency_key` deduplication (`UNIQUE(account, idempotency_key)`), fencing/CAS guards, and non-mutating `inspectRecoveryState()`. | No execution orchestrator, job queue, or single-attempt provider mutation transport is wired into live Google Ads, GTM, GA4, or Competitor Intelligence execution paths on this branch yet. |
+
+### 5.1 Separate Hardening Backlog (Not Implemented in This Pass)
+
+- **F-19 — Backup/Restore `fsync` Durability (`BACKLOG_NOT_IMPLEMENTED`):** `SqlitePersistenceStore.backup()` and `SqlitePersistenceStore.restoreFromBackup()` (`packages/mcp/src/core/persistence/sqlite-store.ts`) validate backups with read-only `PRAGMA integrity_check` and swap files via `renameSync`, but do not explicitly `fsync` the temporary destination file or parent directory before/after rename. Under sudden OS crash or power loss, metadata/file durability of the renamed backup or restored target is not guaranteed. Tracked as a separate P3 hardening item; intentionally not implemented in the F-16/F-17/F-18 remediation pass.
 
 ---
 
 ## 6. Independent Verification Summary (Post-Remediation)
 
-1. **Automated Test Suite (Local Windows + Linux GitHub Actions CI):**
-   - Local targeted competitor-intelligence, security, server, and skills suites: **18 / 18 files passed, 282 / 282 tests passed** (`p0-remediation.test.ts`: 24, `p1-remediation.test.ts`: 16, `p2-remediation.test.ts`: 9, plus all 15 existing suites).
-   - Linux GitHub Actions CI (`npm ci && npm run build && npm test`):
+1. **Automated Test Suite (Linux GitHub Actions CI + Local Verification):**
+   - Linux GitHub Actions CI (`npm ci && npm run build && npm test`) on PR `#13`:
      - P0 (`f591a9a8`): Run `50598760366` — **`test: success`**
      - P1 (`b15311fc`): Run `50601481080` — **`test: success`**
      - P2 (`a93877be`): Run `50602306379` — **`test: success`**
-2. **Fresh Compiled `dist/` PoC Re-Verification:**
+     - R1/R2 (`b2c8b11d`, incorporating P0 lockfile `7e450d99`, P3.1 redaction `e82992d8`, and P3.2.1 SQLite core `96891021`): Run `50741635961` — **`test: success`** (`npm ci`, `npm run build`, and `npm test` only; workflow does not execute `npm audit`)
+2. **Fresh Compiled `dist/` PoC Re-Verification (`F-01`–`F-15`):**
    - All 15 findings (`F-01` through `F-15`) were independently re-executed against the compiled `packages/mcp/dist/competitor-intelligence/index.js` bundle: **15 / 15 PASS**.
 3. **PR Governance Check:**
    - PR `#13` remains `OPEN`, `draft: true`, `merged: false`; no releases, publishes, deployments, force-pushes, or secret modifications were performed.
 
 ### Final Assessment
 
-- **Code & Security Audit Remediation (`F-01`–`F-15`):** Complete and verified on Linux CI (`15/15 FIXED_AND_VERIFIED`).
+- **Code & Security Audit Remediation (`F-01`–`F-15`, `R1`/`R2`):** Verified on Linux CI (`npm ci`, `npm run build`, `npm test`) through `b2c8b11d14be1024624a828338b08deb713635f6` (run `50741635961`, `test: success`). P0 lockfile update `7e450d99` is installed/tested by Linux CI, while `npm audit` advisory counts are verified locally on Windows only (CI does not execute `npm audit`). Follow-up `F-16`/`F-17`/`F-18` changes require commit, push, and Linux CI verification before closure.
 - **Release Decision:** **CONDITIONALLY APPROVED FOR HUMAN CODE REVIEW — NOT YET PRODUCTION READY**
-  - **Condition 1 (Before Merge/Release):** Apply and push the non-force `npm audit fix` update to `package-lock.json` (resolving 1 critical + 2 high production advisories) and schedule planned major upgrades for `google-ads-api@26` and `googleapis@191`.
-  - **Condition 2 (Before Production Activation):** Implement and verify the 9 P3 operational controls in the target hosting environment.
+  - **Condition 1 (Before Merge):** Commit, push, and verify Linux CI green for `F-16`/`F-17`/`F-18`; schedule planned SemVer-major upgrades for `google-ads-api@26.1.0`, `googleapis@191.0.0`, and dev-only `vitest@5.1.2`.
+  - **Condition 2 (Before Production Activation):** Close remaining `PARTIAL`, `NOT_IMPLEMENTED`, and `NOT_VERIFIED_IN_PRODUCTION` P3 operational controls (Section 5) and `F-19` backup/restore `fsync` durability (Section 5.1) in the target hosting environment.

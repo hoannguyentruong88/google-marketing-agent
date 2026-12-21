@@ -424,8 +424,10 @@ export class SqlitePersistenceStore {
 
       if (idempotencyKey !== null) {
         const existingByKey = this.driver
-          .prepare<{ op_id: string }>(`SELECT op_id FROM operations WHERE idempotency_key = ?`)
-          .get(idempotencyKey);
+          .prepare<{ op_id: string }>(
+            `SELECT op_id FROM operations WHERE account = ? AND idempotency_key = ?`,
+          )
+          .get(this.alias, idempotencyKey);
         if (existingByKey) {
           throw new PersistenceError(
             "DUPLICATE_OPERATION",
@@ -495,15 +497,21 @@ export class SqlitePersistenceStore {
       }
 
       const opRow = this.driver
-        .prepare<RawOperationRow>(`SELECT * FROM operations WHERE op_id = ?`)
-        .get(opId);
+        .prepare<RawOperationRow>(`SELECT * FROM operations WHERE op_id = ? AND account = ?`)
+        .get(opId, this.alias);
       if (!opRow) {
         throw new PersistenceError("INTEGRITY_FAILED", `Inserted operation "${opId}" could not be reloaded`);
       }
 
       const snapshotRows = this.driver
-        .prepare<RawSnapshotRow>(`SELECT * FROM snapshots WHERE op_id = ? ORDER BY snapshot_id ASC`)
-        .all(opId);
+        .prepare<RawSnapshotRow>(
+          `SELECT s.*
+           FROM snapshots s
+           INNER JOIN operations o ON o.op_id = s.op_id
+           WHERE s.op_id = ? AND o.account = ?
+           ORDER BY s.snapshot_id ASC`,
+        )
+        .all(opId, this.alias);
 
       return {
         operation: mapOperationRow(opRow),
@@ -524,8 +532,8 @@ export class SqlitePersistenceStore {
 
     return this.driver.transactionImmediate(() => {
       const current = this.driver
-        .prepare<RawOperationRow>(`SELECT * FROM operations WHERE op_id = ?`)
-        .get(input.opId);
+        .prepare<RawOperationRow>(`SELECT * FROM operations WHERE op_id = ? AND account = ?`)
+        .get(input.opId, this.alias);
       if (!current) {
         throw new PersistenceError("NOT_FOUND", `Operation "${input.opId}" not found`, {
           details: { opId: input.opId },
@@ -571,7 +579,7 @@ export class SqlitePersistenceStore {
                error_json = COALESCE(?, error_json),
                redacted = CASE WHEN redacted = 1 OR ? = 1 THEN 1 ELSE 0 END,
                updated_at = ?
-           WHERE op_id = ? AND fencing_token = ? AND version = ?`,
+           WHERE op_id = ? AND account = ? AND fencing_token = ? AND version = ?`,
         )
         .run(
           input.toState,
@@ -580,6 +588,7 @@ export class SqlitePersistenceStore {
           anyRedacted ? 1 : 0,
           nowIso,
           input.opId,
+          this.alias,
           input.fencingToken,
           input.expectedVersion,
         );
@@ -592,11 +601,13 @@ export class SqlitePersistenceStore {
         );
       }
 
-      this.driver
+      const eventRun = this.driver
         .prepare(
           `INSERT INTO operation_events (
              op_id, fencing_token, from_state, to_state, event_type, detail_json, created_at
-           ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+           )
+           SELECT ?, ?, ?, ?, ?, ?, ?
+           WHERE EXISTS (SELECT 1 FROM operations WHERE op_id = ? AND account = ?)`,
         )
         .run(
           input.opId,
@@ -606,11 +617,20 @@ export class SqlitePersistenceStore {
           eventType,
           safeDetail ? safeDetail.json : null,
           nowIso,
+          input.opId,
+          this.alias,
         );
+      if (eventRun.changes !== 1) {
+        throw new PersistenceError(
+          "INTEGRITY_FAILED",
+          `Failed to append transition event for operation "${input.opId}"`,
+          { details: { opId: input.opId } },
+        );
+      }
 
       const updated = this.driver
-        .prepare<RawOperationRow>(`SELECT * FROM operations WHERE op_id = ?`)
-        .get(input.opId);
+        .prepare<RawOperationRow>(`SELECT * FROM operations WHERE op_id = ? AND account = ?`)
+        .get(input.opId, this.alias);
       if (!updated) {
         throw new PersistenceError("INTEGRITY_FAILED", `Updated operation "${input.opId}" could not be reloaded`);
       }
@@ -626,8 +646,8 @@ export class SqlitePersistenceStore {
 
     return this.driver.transactionImmediate(() => {
       const current = this.driver
-        .prepare<RawOperationRow>(`SELECT * FROM operations WHERE op_id = ?`)
-        .get(input.opId);
+        .prepare<RawOperationRow>(`SELECT * FROM operations WHERE op_id = ? AND account = ?`)
+        .get(input.opId, this.alias);
       if (!current) {
         throw new PersistenceError("NOT_FOUND", `Operation "${input.opId}" not found`);
       }
@@ -657,9 +677,9 @@ export class SqlitePersistenceStore {
            SET version = version + 1,
                redacted = CASE WHEN redacted = 1 OR ? = 1 THEN 1 ELSE 0 END,
                updated_at = ?
-           WHERE op_id = ? AND fencing_token = ? AND version = ?`,
+           WHERE op_id = ? AND account = ? AND fencing_token = ? AND version = ?`,
         )
-        .run(containsRedacted ? 1 : 0, nowIso, input.opId, input.fencingToken, input.expectedVersion);
+        .run(containsRedacted ? 1 : 0, nowIso, input.opId, this.alias, input.fencingToken, input.expectedVersion);
 
       if (cas.changes !== 1) {
         throw new PersistenceError("CAS_CONFLICT", `CAS snapshot bump failed for "${input.opId}"`);
@@ -669,7 +689,9 @@ export class SqlitePersistenceStore {
         .prepare(
           `INSERT INTO snapshots (
              op_id, entity, resource_name, values_json, contains_redacted, created_at
-           ) VALUES (?, ?, ?, ?, ?, ?)`,
+           )
+           SELECT ?, ?, ?, ?, ?, ?
+           WHERE EXISTS (SELECT 1 FROM operations WHERE op_id = ? AND account = ?)`,
         )
         .run(
           input.opId,
@@ -678,13 +700,20 @@ export class SqlitePersistenceStore {
           safeValues.json,
           containsRedacted ? 1 : 0,
           nowIso,
+          input.opId,
+          this.alias,
         );
+      if (snapRun.changes !== 1) {
+        throw new PersistenceError("INTEGRITY_FAILED", `Failed to insert snapshot for operation "${input.opId}"`);
+      }
 
-      this.driver
+      const eventRun = this.driver
         .prepare(
           `INSERT INTO operation_events (
              op_id, fencing_token, from_state, to_state, event_type, detail_json, created_at
-           ) VALUES (?, ?, ?, ?, 'SNAPSHOT_RECORDED', ?, ?)`,
+           )
+           SELECT ?, ?, ?, ?, 'SNAPSHOT_RECORDED', ?, ?
+           WHERE EXISTS (SELECT 1 FROM operations WHERE op_id = ? AND account = ?)`,
         )
         .run(
           input.opId,
@@ -693,14 +722,24 @@ export class SqlitePersistenceStore {
           current.state,
           JSON.stringify({ entity: safeEntity.value, resourceName: safeResourceName.value, containsRedacted }),
           nowIso,
+          input.opId,
+          this.alias,
         );
+      if (eventRun.changes !== 1) {
+        throw new PersistenceError("INTEGRITY_FAILED", `Failed to insert snapshot event for operation "${input.opId}"`);
+      }
 
       const snapshotRow = this.driver
-        .prepare<RawSnapshotRow>(`SELECT * FROM snapshots WHERE snapshot_id = ?`)
-        .get(Number(snapRun.lastInsertRowid));
+        .prepare<RawSnapshotRow>(
+          `SELECT s.*
+           FROM snapshots s
+           INNER JOIN operations o ON o.op_id = s.op_id
+           WHERE s.snapshot_id = ? AND s.op_id = ? AND o.account = ?`,
+        )
+        .get(Number(snapRun.lastInsertRowid), input.opId, this.alias);
       const updatedOp = this.driver
-        .prepare<RawOperationRow>(`SELECT * FROM operations WHERE op_id = ?`)
-        .get(input.opId);
+        .prepare<RawOperationRow>(`SELECT * FROM operations WHERE op_id = ? AND account = ?`)
+        .get(input.opId, this.alias);
       if (!snapshotRow || !updatedOp) {
         throw new PersistenceError("INTEGRITY_FAILED", "Failed to reload snapshot or operation after insert");
       }
@@ -713,15 +752,15 @@ export class SqlitePersistenceStore {
 
   getOperation(opId: string): OperationRecord | undefined {
     const row = this.driver
-      .prepare<RawOperationRow>(`SELECT * FROM operations WHERE op_id = ?`)
-      .get(opId);
+      .prepare<RawOperationRow>(`SELECT * FROM operations WHERE op_id = ? AND account = ?`)
+      .get(opId, this.alias);
     return row ? mapOperationRow(row) : undefined;
   }
 
   getOperationByIdempotencyKey(idempotencyKey: string): OperationRecord | undefined {
     const row = this.driver
-      .prepare<RawOperationRow>(`SELECT * FROM operations WHERE idempotency_key = ?`)
-      .get(idempotencyKey);
+      .prepare<RawOperationRow>(`SELECT * FROM operations WHERE account = ? AND idempotency_key = ?`)
+      .get(this.alias, idempotencyKey);
     return row ? mapOperationRow(row) : undefined;
   }
 
@@ -768,15 +807,27 @@ export class SqlitePersistenceStore {
 
   listOperationEvents(opId: string): OperationEventRecord[] {
     const rows = this.driver
-      .prepare<RawEventRow>(`SELECT * FROM operation_events WHERE op_id = ? ORDER BY event_id ASC`)
-      .all(opId);
+      .prepare<RawEventRow>(
+        `SELECT e.*
+         FROM operation_events e
+         INNER JOIN operations o ON o.op_id = e.op_id
+         WHERE e.op_id = ? AND o.account = ?
+         ORDER BY e.event_id ASC`,
+      )
+      .all(opId, this.alias);
     return rows.map(mapEventRow);
   }
 
   getSnapshots(opId: string): SnapshotRecord[] {
     const rows = this.driver
-      .prepare<RawSnapshotRow>(`SELECT * FROM snapshots WHERE op_id = ? ORDER BY snapshot_id ASC`)
-      .all(opId);
+      .prepare<RawSnapshotRow>(
+        `SELECT s.*
+         FROM snapshots s
+         INNER JOIN operations o ON o.op_id = s.op_id
+         WHERE s.op_id = ? AND o.account = ?
+         ORDER BY s.snapshot_id ASC`,
+      )
+      .all(opId, this.alias);
     return rows.map(mapSnapshotRow);
   }
 

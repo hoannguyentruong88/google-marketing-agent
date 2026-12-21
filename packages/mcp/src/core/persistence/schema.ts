@@ -6,11 +6,12 @@ import {
   type SqliteDriver,
 } from "./types.js";
 
-export const CURRENT_SCHEMA_VERSION = 1;
+export const CURRENT_SCHEMA_VERSION = 2;
 
 interface SchemaMigration {
   readonly version: number;
   readonly name: string;
+  readonly requiresForeignKeysOff?: boolean;
   readonly up: (driver: SqliteDriver, nowIso: string) => void;
 }
 
@@ -136,6 +137,91 @@ const MIGRATIONS: readonly SchemaMigration[] = [
         .run(nowIso);
     },
   },
+  {
+    version: 2,
+    name: "account_scoped_idempotency_key_and_account_immutability",
+    requiresForeignKeysOff: true,
+    up: (driver: SqliteDriver) => {
+      driver.exec(`
+        CREATE TABLE operations_v2 (
+          op_id TEXT PRIMARY KEY,
+          account TEXT NOT NULL,
+          product TEXT NOT NULL CHECK (product IN ('ads', 'gtm', 'ga4')),
+          tool TEXT NOT NULL,
+          summary TEXT NOT NULL,
+          state TEXT NOT NULL CHECK (state IN (
+            'INTENT_RECORDED',
+            'IN_FLIGHT',
+            'PARTIAL_STEP',
+            'OUTCOME_UNKNOWN',
+            'APPLIED',
+            'NOT_APPLIED',
+            'RECONCILED_APPLIED',
+            'RECONCILED_NOT_APPLIED',
+            'ROLLED_BACK',
+            'ABANDONED',
+            'LEGACY_IMPORTED'
+          )),
+          fencing_token INTEGER NOT NULL CHECK (fencing_token >= 0),
+          version INTEGER NOT NULL DEFAULT 1 CHECK (version >= 1),
+          idempotency_key TEXT,
+          request_payload_json TEXT,
+          result_payload_json TEXT,
+          error_json TEXT,
+          redacted INTEGER NOT NULL DEFAULT 0 CHECK (redacted IN (0, 1)),
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          UNIQUE (account, idempotency_key)
+        );
+
+        INSERT INTO operations_v2 (
+          op_id, account, product, tool, summary, state,
+          fencing_token, version, idempotency_key,
+          request_payload_json, result_payload_json, error_json,
+          redacted, created_at, updated_at
+        )
+        SELECT
+          op_id, account, product, tool, summary, state,
+          fencing_token, version, idempotency_key,
+          request_payload_json, result_payload_json, error_json,
+          redacted, created_at, updated_at
+        FROM operations;
+
+        DROP TABLE operations;
+
+        ALTER TABLE operations_v2 RENAME TO operations;
+
+        CREATE INDEX IF NOT EXISTS idx_operations_account_created
+          ON operations(account, created_at DESC);
+
+        CREATE INDEX IF NOT EXISTS idx_operations_state
+          ON operations(state);
+
+        CREATE INDEX IF NOT EXISTS idx_operations_account_state
+          ON operations(account, state);
+
+        CREATE TRIGGER IF NOT EXISTS trg_operations_terminal_immutable
+        BEFORE UPDATE ON operations
+        WHEN OLD.state IN (${TERMINAL_SQL_LIST})
+        BEGIN
+          SELECT RAISE(ABORT, 'TERMINAL_STATE_IMMUTABLE');
+        END;
+
+        CREATE TRIGGER IF NOT EXISTS trg_operations_no_delete
+        BEFORE DELETE ON operations
+        BEGIN
+          SELECT RAISE(ABORT, 'OPERATIONS_DELETE_FORBIDDEN');
+        END;
+
+        CREATE TRIGGER IF NOT EXISTS trg_operations_account_immutable
+        BEFORE UPDATE OF account ON operations
+        WHEN NEW.account != OLD.account
+        BEGIN
+          SELECT RAISE(ABORT, 'OPERATIONS_ACCOUNT_IMMUTABLE');
+        END;
+      `);
+    },
+  },
 ];
 
 export function getSchemaVersion(driver: SqliteDriver): number {
@@ -152,36 +238,73 @@ export function getSchemaVersion(driver: SqliteDriver): number {
 }
 
 export function applySchemaMigrations(driver: SqliteDriver): number {
-  return driver.transactionImmediate(() => {
-    driver.exec(`
-      CREATE TABLE IF NOT EXISTS schema_migrations (
-        version INTEGER PRIMARY KEY,
-        name TEXT NOT NULL,
-        applied_at TEXT NOT NULL
-      );
-    `);
-
-    const currentVersion = getSchemaVersion(driver);
-    if (currentVersion > CURRENT_SCHEMA_VERSION) {
-      throw new PersistenceError(
-        "MIGRATION_FAILED",
-        `Database schema version ${currentVersion} is newer than supported version ${CURRENT_SCHEMA_VERSION}`,
-      );
-    }
-
-    const insertMigration = driver.prepare(
-      `INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)`,
+  const preVersion = getSchemaVersion(driver);
+  if (preVersion > CURRENT_SCHEMA_VERSION) {
+    throw new PersistenceError(
+      "MIGRATION_FAILED",
+      `Database schema version ${preVersion} is newer than supported version ${CURRENT_SCHEMA_VERSION}`,
     );
+  }
+  if (preVersion === CURRENT_SCHEMA_VERSION) {
+    return preVersion;
+  }
 
-    let appliedVersion = currentVersion;
-    for (const migration of MIGRATIONS) {
-      if (migration.version <= currentVersion) continue;
-      const nowIso = new Date().toISOString();
-      migration.up(driver, nowIso);
-      insertMigration.run(migration.version, migration.name, nowIso);
-      appliedVersion = migration.version;
+  const needsForeignKeysOff = MIGRATIONS.some(
+    (m) => m.version > preVersion && m.requiresForeignKeysOff === true,
+  );
+  const prevForeignKeys = needsForeignKeysOff
+    ? Number(driver.pragma("foreign_keys", { simple: true }))
+    : 0;
+
+  if (needsForeignKeysOff) {
+    driver.pragma("foreign_keys = OFF");
+  }
+
+  try {
+    return driver.transactionImmediate(() => {
+      driver.exec(`
+        CREATE TABLE IF NOT EXISTS schema_migrations (
+          version INTEGER PRIMARY KEY,
+          name TEXT NOT NULL,
+          applied_at TEXT NOT NULL
+        );
+      `);
+
+      const currentVersion = getSchemaVersion(driver);
+      if (currentVersion > CURRENT_SCHEMA_VERSION) {
+        throw new PersistenceError(
+          "MIGRATION_FAILED",
+          `Database schema version ${currentVersion} is newer than supported version ${CURRENT_SCHEMA_VERSION}`,
+        );
+      }
+
+      const insertMigration = driver.prepare(
+        `INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)`,
+      );
+
+      let appliedVersion = currentVersion;
+      for (const migration of MIGRATIONS) {
+        if (migration.version <= currentVersion) continue;
+        const nowIso = new Date().toISOString();
+        migration.up(driver, nowIso);
+        if (migration.requiresForeignKeysOff) {
+          const fkViolations = driver.pragma<unknown[]>("foreign_key_check");
+          if (Array.isArray(fkViolations) && fkViolations.length > 0) {
+            throw new PersistenceError(
+              "MIGRATION_FAILED",
+              `Foreign key integrity check failed during migration v${migration.version} (${fkViolations.length} violation(s))`,
+            );
+          }
+        }
+        insertMigration.run(migration.version, migration.name, nowIso);
+        appliedVersion = migration.version;
+      }
+
+      return appliedVersion;
+    });
+  } finally {
+    if (needsForeignKeysOff && prevForeignKeys === 1) {
+      driver.pragma("foreign_keys = ON");
     }
-
-    return appliedVersion;
-  });
+  }
 }
