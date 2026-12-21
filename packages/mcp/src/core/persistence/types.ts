@@ -12,6 +12,7 @@ export const NON_TERMINAL_OPERATION_STATES = [
 export const TERMINAL_OPERATION_STATES = [
   "APPLIED",
   "NOT_APPLIED",
+  "PARTIAL_APPLIED",
   "RECONCILED_APPLIED",
   "RECONCILED_NOT_APPLIED",
   "ROLLED_BACK",
@@ -32,16 +33,44 @@ export function isTerminalOperationState(state: string): state is TerminalOperat
 export const ALLOWED_STATE_TRANSITIONS: Readonly<Record<OperationState, readonly OperationState[]>> = Object.freeze({
   INTENT_RECORDED: ["IN_FLIGHT", "NOT_APPLIED", "ABANDONED"],
   IN_FLIGHT: ["PARTIAL_STEP", "OUTCOME_UNKNOWN", "APPLIED", "NOT_APPLIED"],
-  PARTIAL_STEP: ["IN_FLIGHT", "OUTCOME_UNKNOWN", "APPLIED", "NOT_APPLIED", "ROLLED_BACK", "ABANDONED"],
-  OUTCOME_UNKNOWN: ["RECONCILED_APPLIED", "RECONCILED_NOT_APPLIED", "ROLLED_BACK", "ABANDONED"],
+  // Once a prior composite step succeeded (PARTIAL_STEP), the operation can never truthfully become NOT_APPLIED.
+  PARTIAL_STEP: ["IN_FLIGHT", "OUTCOME_UNKNOWN", "APPLIED", "PARTIAL_APPLIED", "ROLLED_BACK", "ABANDONED"],
+  OUTCOME_UNKNOWN: ["RECONCILED_APPLIED", "RECONCILED_NOT_APPLIED", "PARTIAL_APPLIED", "ROLLED_BACK", "ABANDONED"],
   APPLIED: [],
   NOT_APPLIED: [],
+  PARTIAL_APPLIED: [],
   RECONCILED_APPLIED: [],
   RECONCILED_NOT_APPLIED: [],
   ROLLED_BACK: [],
   ABANDONED: [],
   LEGACY_IMPORTED: [],
 });
+
+export const STEP_STATES = [
+  "PENDING",
+  "IN_FLIGHT",
+  "APPLIED",
+  "NOT_APPLIED",
+  "OUTCOME_UNKNOWN",
+  "RECONCILED_APPLIED",
+  "RECONCILED_NOT_APPLIED",
+] as const;
+
+export const TERMINAL_STEP_STATES = [
+  "APPLIED",
+  "NOT_APPLIED",
+  "RECONCILED_APPLIED",
+  "RECONCILED_NOT_APPLIED",
+] as const;
+
+export type StepState = (typeof STEP_STATES)[number];
+export type TerminalStepState = (typeof TERMINAL_STEP_STATES)[number];
+
+export const TERMINAL_STEP_STATE_SET: ReadonlySet<string> = new Set(TERMINAL_STEP_STATES);
+
+export function isTerminalStepState(state: string): state is TerminalStepState {
+  return TERMINAL_STEP_STATE_SET.has(state);
+}
 
 export type PersistenceErrorCode =
   | "INVALID_ALIAS"
@@ -51,6 +80,8 @@ export type PersistenceErrorCode =
   | "FENCING_STALE"
   | "CAS_CONFLICT"
   | "TERMINAL_IMMUTABLE"
+  | "STEP_ALREADY_ATTEMPTED"
+  | "STEP_TERMINAL_IMMUTABLE"
   | "SQLITE_BUSY"
   | "INTEGRITY_FAILED"
   | "REDACTION_FAILED"
@@ -95,6 +126,7 @@ export interface OperationRecord {
   readonly fencingToken: number;
   readonly version: number;
   readonly idempotencyKey: string | null;
+  readonly providerRequestId: string | null;
   readonly requestPayload: unknown | null;
   readonly resultPayload: unknown | null;
   readonly error: PersistedErrorRecord | null;
@@ -130,6 +162,28 @@ export interface SnapshotInput {
   readonly values: Record<string, unknown>;
 }
 
+export interface OperationStepInput {
+  readonly stepIndex: number;
+  readonly stepName: string;
+}
+
+export interface OperationStepRecord {
+  readonly opId: string;
+  readonly stepIndex: number;
+  readonly stepName: string;
+  readonly stepState: StepState;
+  readonly attemptCount: 0 | 1;
+  readonly fencingToken: number;
+  readonly version: number;
+  readonly providerRequestId: string | null;
+  readonly artifact: unknown | null;
+  readonly error: PersistedErrorRecord | null;
+  readonly redacted: boolean;
+  readonly claimedAt: string | null;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
 export interface BeginOperationIntentInput {
   readonly opId?: string;
   readonly product: OperationProduct;
@@ -138,12 +192,58 @@ export interface BeginOperationIntentInput {
   readonly idempotencyKey?: string;
   readonly requestPayload?: unknown;
   readonly snapshots?: readonly SnapshotInput[];
+  readonly steps?: readonly OperationStepInput[];
 }
 
 export interface BeginOperationIntentResult {
   readonly operation: OperationRecord;
   readonly fencing: FencingAllocation;
   readonly snapshots: readonly SnapshotRecord[];
+  readonly steps: readonly OperationStepRecord[];
+}
+
+export interface ClaimStepAttemptInput {
+  readonly opId: string;
+  readonly stepIndex: number;
+  readonly fencingToken: number;
+  readonly expectedOperationVersion: number;
+}
+
+export interface ClaimStepAttemptResult {
+  readonly operation: OperationRecord;
+  readonly step: OperationStepRecord;
+}
+
+export interface CompleteStepAttemptInput {
+  readonly opId: string;
+  readonly stepIndex: number;
+  readonly fencingToken: number;
+  readonly expectedOperationVersion: number;
+  readonly expectedStepVersion: number;
+  readonly stepOutcome: "APPLIED" | "NOT_APPLIED" | "OUTCOME_UNKNOWN";
+  readonly providerRequestId?: string;
+  readonly artifact?: unknown;
+  readonly resultPayload?: unknown;
+  readonly error?: unknown;
+  readonly isFinalStep: boolean;
+}
+
+export interface CompleteStepAttemptResult {
+  readonly operation: OperationRecord;
+  readonly step: OperationStepRecord;
+  readonly steps: readonly OperationStepRecord[];
+}
+
+export interface MarkCrashedInFlightInput {
+  readonly opId: string;
+  readonly fencingToken: number;
+  readonly expectedOperationVersion: number;
+  readonly reason: string;
+}
+
+export interface MarkCrashedInFlightResult {
+  readonly operation: OperationRecord;
+  readonly steps: readonly OperationStepRecord[];
 }
 
 export interface TransitionOperationInput {
@@ -205,6 +305,7 @@ export interface RecoveryInspection {
   readonly schemaVersion: number;
   readonly currentFencingToken: number;
   readonly inFlightOperations: readonly OperationRecord[];
+  readonly stepsByOpId: Readonly<Record<string, readonly OperationStepRecord[]>>;
 }
 
 export interface CheckpointResult {

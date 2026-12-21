@@ -80,10 +80,11 @@ describe("P3.2.1 SQLite WAL persistence core", () => {
         expect(reopened.schemaVersion).toBe(CURRENT_SCHEMA_VERSION);
         expect(reopened.getCurrentFencingToken()).toBe(1);
         const migrations = reopened.driver
-          .prepare<{ version: number; name: string }>(`SELECT version, name FROM schema_migrations`)
+          .prepare<{ version: number; name: string }>(`SELECT version, name FROM schema_migrations ORDER BY version ASC`)
           .all();
-        expect(migrations).toHaveLength(1);
+        expect(migrations).toHaveLength(CURRENT_SCHEMA_VERSION);
         expect(migrations[0].version).toBe(1);
+        expect(migrations[migrations.length - 1].version).toBe(CURRENT_SCHEMA_VERSION);
       } finally {
         reopened.close();
       }

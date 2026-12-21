@@ -14,24 +14,33 @@ import {
   NON_TERMINAL_OPERATION_STATES,
   PersistenceError,
   isTerminalOperationState,
+  isTerminalStepState,
   type BackupResult,
   type BeginOperationIntentInput,
   type BeginOperationIntentResult,
+  type ClaimStepAttemptInput,
+  type ClaimStepAttemptResult,
+  type CompleteStepAttemptInput,
+  type CompleteStepAttemptResult,
   type FencingAllocation,
   type LegacyImportSummary,
   type ListOperationsOptions,
+  type MarkCrashedInFlightInput,
+  type MarkCrashedInFlightResult,
   type OperationEventRecord,
   type OperationProduct,
   type OperationRecord,
   type OperationState,
+  type OperationStepInput,
+  type OperationStepRecord,
   type PersistedErrorRecord,
   type RecordSnapshotInput,
   type RecoveryInspection,
   type RestoreResult,
-  type SnapshotInput,
   type SnapshotRecord,
   type SqliteDriver,
   type SqliteStoreOptions,
+  type StepState,
   type TransitionOperationInput,
 } from "./types.js";
 
@@ -41,8 +50,23 @@ const STRICT_ISO_TIMESTAMP_PATTERN =
   /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/;
 const CONTROL_CHAR_PATTERN = /[\x00-\x1f\x7f]/;
 const MAX_IDENTIFIER_LENGTH = 256;
+const SAFE_OPAQUE_TRACE_ID_PATTERN = /^[A-Za-z0-9._:-]{4,128}$/;
 const EMBEDDED_IDENTIFIER_SECRET_PATTERN =
   /(?:^|[-_:/\s])(?:ya29\.[A-Za-z0-9._-]{16,}|1\/\/[0-9A-Za-z_-]{16,}|AIza[0-9A-Za-z_-]{20,}|GOCSPX-[0-9A-Za-z_-]{10,}|-----BEGIN\s+[A-Z ]*PRIVATE KEY-----)/;
+
+/**
+ * Single shared validator for opaque provider request/trace IDs across persistence and execution.
+ * Reuses P3.1 redactString() + containsRedactionMarker() and rejects prefix-attached secrets.
+ */
+export function sanitizeOpaqueTraceId(candidate: unknown): string | undefined {
+  if (typeof candidate !== "string") return undefined;
+  const trimmed = candidate.trim();
+  if (!SAFE_OPAQUE_TRACE_ID_PATTERN.test(trimmed)) return undefined;
+  if (containsRedactionMarker(trimmed)) return undefined;
+  if (EMBEDDED_IDENTIFIER_SECRET_PATTERN.test(trimmed)) return undefined;
+  if (redactString(trimmed, { boundary: "changelog" }).redacted) return undefined;
+  return trimmed;
+}
 
 interface RawOperationRow {
   op_id: string;
@@ -54,6 +78,7 @@ interface RawOperationRow {
   fencing_token: number;
   version: number;
   idempotency_key: string | null;
+  provider_request_id: string | null;
   request_payload_json: string | null;
   result_payload_json: string | null;
   error_json: string | null;
@@ -81,6 +106,23 @@ interface RawSnapshotRow {
   values_json: string;
   contains_redacted: number;
   created_at: string;
+}
+
+interface RawStepRow {
+  op_id: string;
+  step_index: number;
+  step_name: string;
+  step_state: StepState;
+  attempt_count: number;
+  fencing_token: number;
+  version: number;
+  provider_request_id: string | null;
+  artifact_json: string | null;
+  error_json: string | null;
+  redacted: number;
+  claimed_at: string | null;
+  created_at: string;
+  updated_at: string;
 }
 
 function validateAlias(alias: string): string {
@@ -236,6 +278,7 @@ function mapOperationRow(row: RawOperationRow): OperationRecord {
     fencingToken: row.fencing_token,
     version: row.version,
     idempotencyKey: row.idempotency_key,
+    providerRequestId: row.provider_request_id ?? null,
     requestPayload: parseJsonOrNull(row.request_payload_json),
     resultPayload: parseJsonOrNull(row.result_payload_json),
     error: parseJsonOrNull<PersistedErrorRecord>(row.error_json),
@@ -268,6 +311,55 @@ function mapSnapshotRow(row: RawSnapshotRow): SnapshotRecord {
     containsRedacted: row.contains_redacted === 1,
     createdAt: row.created_at,
   };
+}
+
+function mapStepRow(row: RawStepRow): OperationStepRecord {
+  return {
+    opId: row.op_id,
+    stepIndex: row.step_index,
+    stepName: row.step_name,
+    stepState: row.step_state,
+    attemptCount: row.attempt_count === 1 ? 1 : 0,
+    fencingToken: row.fencing_token,
+    version: row.version,
+    providerRequestId: row.provider_request_id ?? null,
+    artifact: parseJsonOrNull(row.artifact_json),
+    error: parseJsonOrNull<PersistedErrorRecord>(row.error_json),
+    redacted: row.redacted === 1,
+    claimedAt: row.claimed_at ?? null,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+function validateAndNormalizeSteps(
+  rawSteps: readonly OperationStepInput[] | undefined,
+  defaultStepName: string,
+): Array<{ stepIndex: number; stepName: string }> {
+  if (rawSteps === undefined) {
+    return [{ stepIndex: 1, stepName: validateSafeIdentifier("stepName", defaultStepName) }];
+  }
+  if (!Array.isArray(rawSteps) || rawSteps.length === 0) {
+    throw new PersistenceError(
+      "INVALID_STATE_TRANSITION",
+      "Operation steps must be a non-empty array when provided",
+    );
+  }
+  const sorted = [...rawSteps].sort((a, b) => a.stepIndex - b.stepIndex);
+  const out: Array<{ stepIndex: number; stepName: string }> = [];
+  for (let i = 0; i < sorted.length; i++) {
+    const expectedIndex = i + 1;
+    const item = sorted[i];
+    if (!Number.isInteger(item.stepIndex) || item.stepIndex !== expectedIndex) {
+      throw new PersistenceError(
+        "INVALID_STATE_TRANSITION",
+        `Operation steps must be strictly contiguous starting at 1 (expected ${expectedIndex}, got ${String(item.stepIndex)})`,
+      );
+    }
+    const safeName = validateSafeIdentifier("stepName", item.stepName);
+    out.push({ stepIndex: item.stepIndex, stepName: safeName });
+  }
+  return out;
 }
 
 function applyPosixMode(path: string, mode: number): void {
@@ -404,6 +496,7 @@ export class SqlitePersistenceStore {
       input.idempotencyKey !== undefined
         ? validateSafeIdentifier("idempotencyKey", input.idempotencyKey)
         : null;
+    const normalizedSteps = validateAndNormalizeSteps(input.steps, safeTool.value);
     const anyRedacted =
       safeTool.redacted ||
       safeSummary.redacted ||
@@ -424,8 +517,10 @@ export class SqlitePersistenceStore {
 
       if (idempotencyKey !== null) {
         const existingByKey = this.driver
-          .prepare<{ op_id: string }>(`SELECT op_id FROM operations WHERE idempotency_key = ?`)
-          .get(idempotencyKey);
+          .prepare<{ op_id: string }>(
+            `SELECT op_id FROM operations WHERE account = ? AND idempotency_key = ?`,
+          )
+          .get(this.alias, idempotencyKey);
         if (existingByKey) {
           throw new PersistenceError(
             "DUPLICATE_OPERATION",
@@ -494,6 +589,17 @@ export class SqlitePersistenceStore {
         );
       }
 
+      const insertStep = this.driver.prepare(
+        `INSERT INTO operation_steps (
+           op_id, step_index, step_name, step_state, attempt_count,
+           fencing_token, version, provider_request_id, artifact_json,
+           error_json, redacted, claimed_at, created_at, updated_at
+         ) VALUES (?, ?, ?, 'PENDING', 0, ?, 1, NULL, NULL, NULL, 0, NULL, ?, ?)`,
+      );
+      for (const step of normalizedSteps) {
+        insertStep.run(opId, step.stepIndex, step.stepName, fencingRow.current_token, nowIso, nowIso);
+      }
+
       const opRow = this.driver
         .prepare<RawOperationRow>(`SELECT * FROM operations WHERE op_id = ?`)
         .get(opId);
@@ -504,11 +610,15 @@ export class SqlitePersistenceStore {
       const snapshotRows = this.driver
         .prepare<RawSnapshotRow>(`SELECT * FROM snapshots WHERE op_id = ? ORDER BY snapshot_id ASC`)
         .all(opId);
+      const stepRows = this.driver
+        .prepare<RawStepRow>(`SELECT * FROM operation_steps WHERE op_id = ? ORDER BY step_index ASC`)
+        .all(opId);
 
       return {
         operation: mapOperationRow(opRow),
         fencing: { token: fencingRow.current_token, updatedAt: fencingRow.updated_at },
         snapshots: snapshotRows.map(mapSnapshotRow),
+        steps: stepRows.map(mapStepRow),
       };
     });
   }
@@ -719,9 +829,12 @@ export class SqlitePersistenceStore {
   }
 
   getOperationByIdempotencyKey(idempotencyKey: string): OperationRecord | undefined {
+    const safeKey = validateSafeIdentifier("idempotencyKey", idempotencyKey);
     const row = this.driver
-      .prepare<RawOperationRow>(`SELECT * FROM operations WHERE idempotency_key = ?`)
-      .get(idempotencyKey);
+      .prepare<RawOperationRow>(
+        `SELECT * FROM operations WHERE account = ? AND idempotency_key = ?`,
+      )
+      .get(this.alias, safeKey);
     return row ? mapOperationRow(row) : undefined;
   }
 
@@ -780,6 +893,473 @@ export class SqlitePersistenceStore {
     return rows.map(mapSnapshotRow);
   }
 
+  listOperationSteps(opId: string): OperationStepRecord[] {
+    const rows = this.driver
+      .prepare<RawStepRow>(`SELECT * FROM operation_steps WHERE op_id = ? ORDER BY step_index ASC`)
+      .all(opId);
+    return rows.map(mapStepRow);
+  }
+
+  /**
+   * Atomically claims a single mutation attempt for a specific step inside BEGIN IMMEDIATE.
+   * Guarantees attempt_count transitions 0 -> 1 at most once, and prior steps are APPLIED.
+   */
+  claimStepAttempt(input: ClaimStepAttemptInput): ClaimStepAttemptResult {
+    return this.driver.transactionImmediate(() => {
+      const current = this.driver
+        .prepare<RawOperationRow>(`SELECT * FROM operations WHERE op_id = ?`)
+        .get(input.opId);
+      if (!current) {
+        throw new PersistenceError("NOT_FOUND", `Operation "${input.opId}" not found`);
+      }
+      if (isTerminalOperationState(current.state)) {
+        throw new PersistenceError(
+          "TERMINAL_IMMUTABLE",
+          `Cannot claim step for terminal operation "${input.opId}" (${current.state})`,
+        );
+      }
+      if (current.fencing_token !== input.fencingToken) {
+        throw new PersistenceError(
+          "FENCING_STALE",
+          `Stale fencing token when claiming step ${input.stepIndex} of "${input.opId}"`,
+        );
+      }
+      if (current.version !== input.expectedOperationVersion) {
+        throw new PersistenceError(
+          "CAS_CONFLICT",
+          `CAS version conflict when claiming step ${input.stepIndex} of "${input.opId}": expected ${current.version}, received ${input.expectedOperationVersion}`,
+        );
+      }
+      if (current.state !== "INTENT_RECORDED" && current.state !== "PARTIAL_STEP") {
+        throw new PersistenceError(
+          "INVALID_STATE_TRANSITION",
+          `Cannot claim step while operation "${input.opId}" is in state "${current.state}"`,
+        );
+      }
+
+      const allSteps = this.driver
+        .prepare<RawStepRow>(`SELECT * FROM operation_steps WHERE op_id = ? ORDER BY step_index ASC`)
+        .all(input.opId);
+      const targetStep = allSteps.find((s) => s.step_index === input.stepIndex);
+      if (!targetStep) {
+        throw new PersistenceError(
+          "NOT_FOUND",
+          `Step ${input.stepIndex} not found for operation "${input.opId}"`,
+        );
+      }
+      for (const prior of allSteps) {
+        if (prior.step_index < input.stepIndex && prior.step_state !== "APPLIED") {
+          throw new PersistenceError(
+            "INVALID_STATE_TRANSITION",
+            `Cannot claim step ${input.stepIndex} of "${input.opId}": prior step ${prior.step_index} is "${prior.step_state}" (must be APPLIED)`,
+          );
+        }
+      }
+      if (isTerminalStepState(targetStep.step_state)) {
+        throw new PersistenceError(
+          "STEP_TERMINAL_IMMUTABLE",
+          `Step ${input.stepIndex} of "${input.opId}" is already terminal (${targetStep.step_state})`,
+        );
+      }
+      if (targetStep.fencing_token !== input.fencingToken) {
+        throw new PersistenceError(
+          "FENCING_STALE",
+          `Stale fencing token on step ${input.stepIndex} of "${input.opId}"`,
+        );
+      }
+      if (targetStep.attempt_count !== 0 || targetStep.step_state !== "PENDING") {
+        throw new PersistenceError(
+          "STEP_ALREADY_ATTEMPTED",
+          `Step ${input.stepIndex} of "${input.opId}" has already been attempted (attempt_count=${targetStep.attempt_count}, state=${targetStep.step_state})`,
+        );
+      }
+
+      const nowIso = new Date().toISOString();
+      const stepClaim = this.driver
+        .prepare(
+          `UPDATE operation_steps
+           SET step_state = 'IN_FLIGHT',
+               attempt_count = 1,
+               version = version + 1,
+               claimed_at = ?,
+               updated_at = ?
+           WHERE op_id = ?
+             AND step_index = ?
+             AND fencing_token = ?
+             AND attempt_count = 0
+             AND step_state = 'PENDING'`,
+        )
+        .run(nowIso, nowIso, input.opId, input.stepIndex, input.fencingToken);
+      if (stepClaim.changes !== 1) {
+        throw new PersistenceError(
+          "STEP_ALREADY_ATTEMPTED",
+          `Atomic step claim failed for step ${input.stepIndex} of "${input.opId}"`,
+        );
+      }
+
+      const opUpdate = this.driver
+        .prepare(
+          `UPDATE operations
+           SET state = 'IN_FLIGHT',
+               version = version + 1,
+               updated_at = ?
+           WHERE op_id = ? AND fencing_token = ? AND version = ?`,
+        )
+        .run(nowIso, input.opId, input.fencingToken, input.expectedOperationVersion);
+      if (opUpdate.changes !== 1) {
+        throw new PersistenceError(
+          "CAS_CONFLICT",
+          `CAS update failed on operations when claiming step ${input.stepIndex} of "${input.opId}"`,
+        );
+      }
+
+      this.driver
+        .prepare(
+          `INSERT INTO operation_events (
+             op_id, fencing_token, from_state, to_state, event_type, detail_json, created_at
+           ) VALUES (?, ?, ?, 'IN_FLIGHT', 'STEP_CLAIMED', ?, ?)`,
+        )
+        .run(
+          input.opId,
+          input.fencingToken,
+          current.state,
+          JSON.stringify({ stepIndex: input.stepIndex, stepName: targetStep.step_name }),
+          nowIso,
+        );
+
+      const updatedOp = this.driver
+        .prepare<RawOperationRow>(`SELECT * FROM operations WHERE op_id = ?`)
+        .get(input.opId);
+      const updatedStep = this.driver
+        .prepare<RawStepRow>(`SELECT * FROM operation_steps WHERE op_id = ? AND step_index = ?`)
+        .get(input.opId, input.stepIndex);
+      if (!updatedOp || !updatedStep) {
+        throw new PersistenceError("INTEGRITY_FAILED", "Failed to reload claimed operation or step");
+      }
+      return { operation: mapOperationRow(updatedOp), step: mapStepRow(updatedStep) };
+    });
+  }
+
+  /**
+   * Persists the outcome, redacted artifact, and provider request ID of an IN_FLIGHT step using CAS.
+   * Advances operation state truthfully (including PARTIAL_STEP and terminal PARTIAL_APPLIED).
+   */
+  completeStepAttempt(input: CompleteStepAttemptInput): CompleteStepAttemptResult {
+    const safeProviderReqId =
+      input.providerRequestId !== undefined
+        ? validateSafeIdentifier("providerRequestId", input.providerRequestId)
+        : null;
+    const safeArtifact = input.artifact !== undefined ? sanitizeJsonValue(input.artifact) : null;
+    const safeResult =
+      input.resultPayload !== undefined ? sanitizeJsonValue(input.resultPayload) : null;
+    const safeError = input.error !== undefined ? sanitizeErrorRecord(input.error) : null;
+    const stepRedacted = Boolean(safeArtifact?.redacted) || Boolean(safeError?.redacted);
+    const opRedacted = stepRedacted || Boolean(safeResult?.redacted);
+
+    return this.driver.transactionImmediate(() => {
+      const current = this.driver
+        .prepare<RawOperationRow>(`SELECT * FROM operations WHERE op_id = ?`)
+        .get(input.opId);
+      if (!current) {
+        throw new PersistenceError("NOT_FOUND", `Operation "${input.opId}" not found`);
+      }
+      if (isTerminalOperationState(current.state)) {
+        throw new PersistenceError(
+          "TERMINAL_IMMUTABLE",
+          `Cannot complete step for terminal operation "${input.opId}" (${current.state})`,
+        );
+      }
+      if (current.fencing_token !== input.fencingToken) {
+        throw new PersistenceError(
+          "FENCING_STALE",
+          `Stale fencing token when completing step ${input.stepIndex} of "${input.opId}"`,
+        );
+      }
+      if (current.version !== input.expectedOperationVersion) {
+        throw new PersistenceError(
+          "CAS_CONFLICT",
+          `CAS version conflict on operation "${input.opId}": expected ${current.version}, received ${input.expectedOperationVersion}`,
+        );
+      }
+
+      const allSteps = this.driver
+        .prepare<RawStepRow>(`SELECT * FROM operation_steps WHERE op_id = ? ORDER BY step_index ASC`)
+        .all(input.opId);
+      const targetStep = allSteps.find((s) => s.step_index === input.stepIndex);
+      if (!targetStep) {
+        throw new PersistenceError(
+          "NOT_FOUND",
+          `Step ${input.stepIndex} not found for operation "${input.opId}"`,
+        );
+      }
+      if (isTerminalStepState(targetStep.step_state)) {
+        throw new PersistenceError(
+          "STEP_TERMINAL_IMMUTABLE",
+          `Step ${input.stepIndex} of "${input.opId}" is already terminal (${targetStep.step_state})`,
+        );
+      }
+      if (targetStep.step_state !== "IN_FLIGHT" || targetStep.attempt_count !== 1) {
+        throw new PersistenceError(
+          "INVALID_STATE_TRANSITION",
+          `Step ${input.stepIndex} of "${input.opId}" must be IN_FLIGHT (attempt_count=1) to complete, got state=${targetStep.step_state}, attempt_count=${targetStep.attempt_count}`,
+        );
+      }
+      if (targetStep.version !== input.expectedStepVersion) {
+        throw new PersistenceError(
+          "CAS_CONFLICT",
+          `CAS version conflict on step ${input.stepIndex} of "${input.opId}": expected ${targetStep.version}, received ${input.expectedStepVersion}`,
+        );
+      }
+
+      const hasPriorAppliedStep = allSteps.some(
+        (s) => s.step_index < input.stepIndex && s.step_state === "APPLIED",
+      );
+      const hasRemainingSteps = allSteps.some((s) => s.step_index > input.stepIndex);
+      if (input.isFinalStep !== !hasRemainingSteps) {
+        throw new PersistenceError(
+          "INVALID_STATE_TRANSITION",
+          `isFinalStep (${String(input.isFinalStep)}) disagrees with persisted step layout for step ${input.stepIndex} of "${input.opId}" (hasRemainingSteps=${String(hasRemainingSteps)})`,
+        );
+      }
+
+      let nextOpState: OperationState;
+      if (input.stepOutcome === "APPLIED") {
+        nextOpState = !hasRemainingSteps ? "APPLIED" : "PARTIAL_STEP";
+      } else if (input.stepOutcome === "NOT_APPLIED") {
+        nextOpState = hasPriorAppliedStep ? "PARTIAL_APPLIED" : "NOT_APPLIED";
+      } else {
+        nextOpState = "OUTCOME_UNKNOWN";
+      }
+
+      const nowIso = new Date().toISOString();
+      const stepUpdate = this.driver
+        .prepare(
+          `UPDATE operation_steps
+           SET step_state = ?,
+               version = version + 1,
+               provider_request_id = COALESCE(?, provider_request_id),
+               artifact_json = COALESCE(?, artifact_json),
+               error_json = COALESCE(?, error_json),
+               redacted = CASE WHEN redacted = 1 OR ? = 1 THEN 1 ELSE 0 END,
+               updated_at = ?
+           WHERE op_id = ?
+             AND step_index = ?
+             AND fencing_token = ?
+             AND version = ?
+             AND step_state = 'IN_FLIGHT'`,
+        )
+        .run(
+          input.stepOutcome,
+          safeProviderReqId,
+          safeArtifact ? safeArtifact.json : null,
+          safeError ? safeError.json : null,
+          stepRedacted ? 1 : 0,
+          nowIso,
+          input.opId,
+          input.stepIndex,
+          input.fencingToken,
+          input.expectedStepVersion,
+        );
+      if (stepUpdate.changes !== 1) {
+        throw new PersistenceError(
+          "CAS_CONFLICT",
+          `CAS update failed on step ${input.stepIndex} of "${input.opId}"`,
+        );
+      }
+
+      const opUpdate = this.driver
+        .prepare(
+          `UPDATE operations
+           SET state = ?,
+               version = version + 1,
+               provider_request_id = COALESCE(?, provider_request_id),
+               result_payload_json = COALESCE(?, result_payload_json),
+               error_json = COALESCE(?, error_json),
+               redacted = CASE WHEN redacted = 1 OR ? = 1 THEN 1 ELSE 0 END,
+               updated_at = ?
+           WHERE op_id = ? AND fencing_token = ? AND version = ?`,
+        )
+        .run(
+          nextOpState,
+          safeProviderReqId,
+          safeResult ? safeResult.json : null,
+          safeError ? safeError.json : null,
+          opRedacted ? 1 : 0,
+          nowIso,
+          input.opId,
+          input.fencingToken,
+          input.expectedOperationVersion,
+        );
+      if (opUpdate.changes !== 1) {
+        throw new PersistenceError(
+          "CAS_CONFLICT",
+          `CAS update failed on operation "${input.opId}" when completing step ${input.stepIndex}`,
+        );
+      }
+
+      this.driver
+        .prepare(
+          `INSERT INTO operation_events (
+             op_id, fencing_token, from_state, to_state, event_type, detail_json, created_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          input.opId,
+          input.fencingToken,
+          current.state,
+          nextOpState,
+          `STEP_${input.stepOutcome}`,
+          JSON.stringify({
+            stepIndex: input.stepIndex,
+            stepName: targetStep.step_name,
+            hasArtifact: safeArtifact !== null,
+            providerRequestId: safeProviderReqId,
+          }),
+          nowIso,
+        );
+
+      const updatedOp = this.driver
+        .prepare<RawOperationRow>(`SELECT * FROM operations WHERE op_id = ?`)
+        .get(input.opId);
+      const updatedSteps = this.driver
+        .prepare<RawStepRow>(`SELECT * FROM operation_steps WHERE op_id = ? ORDER BY step_index ASC`)
+        .all(input.opId);
+      const updatedTarget = updatedSteps.find((s) => s.step_index === input.stepIndex);
+      if (!updatedOp || !updatedTarget) {
+        throw new PersistenceError("INTEGRITY_FAILED", "Failed to reload completed operation or step");
+      }
+      return {
+        operation: mapOperationRow(updatedOp),
+        step: mapStepRow(updatedTarget),
+        steps: updatedSteps.map(mapStepRow),
+      };
+    });
+  }
+
+  /**
+   * Transitions a crashed IN_FLIGHT operation (and any IN_FLIGHT step) to OUTCOME_UNKNOWN via CAS.
+   * Never resets attempt_count and never re-enables a step for another mutation attempt.
+   */
+  markCrashedInFlightAsUnknown(input: MarkCrashedInFlightInput): MarkCrashedInFlightResult {
+    const safeReason = sanitizeText(input.reason);
+    const safeErr = sanitizeErrorRecord(new Error(safeReason.value));
+
+    return this.driver.transactionImmediate(() => {
+      const current = this.driver
+        .prepare<RawOperationRow>(`SELECT * FROM operations WHERE op_id = ?`)
+        .get(input.opId);
+      if (!current) {
+        throw new PersistenceError("NOT_FOUND", `Operation "${input.opId}" not found`);
+      }
+      if (isTerminalOperationState(current.state)) {
+        throw new PersistenceError(
+          "TERMINAL_IMMUTABLE",
+          `Cannot mark terminal operation "${input.opId}" (${current.state}) as OUTCOME_UNKNOWN`,
+        );
+      }
+      if (current.fencing_token !== input.fencingToken) {
+        throw new PersistenceError(
+          "FENCING_STALE",
+          `Stale fencing token when recovering "${input.opId}"`,
+        );
+      }
+      if (current.version !== input.expectedOperationVersion) {
+        throw new PersistenceError(
+          "CAS_CONFLICT",
+          `CAS version conflict when recovering "${input.opId}": expected ${current.version}, received ${input.expectedOperationVersion}`,
+        );
+      }
+      if (current.state !== "IN_FLIGHT") {
+        throw new PersistenceError(
+          "INVALID_STATE_TRANSITION",
+          `Only IN_FLIGHT operations can be marked crashed as OUTCOME_UNKNOWN (got "${current.state}")`,
+        );
+      }
+
+      const nowIso = new Date().toISOString();
+      const inFlightSteps = this.driver
+        .prepare<RawStepRow>(
+          `SELECT * FROM operation_steps WHERE op_id = ? AND step_state = 'IN_FLIGHT' ORDER BY step_index ASC`,
+        )
+        .all(input.opId);
+
+      const updateStep = this.driver.prepare(
+        `UPDATE operation_steps
+         SET step_state = 'OUTCOME_UNKNOWN',
+             version = version + 1,
+             error_json = COALESCE(error_json, ?),
+             redacted = CASE WHEN redacted = 1 OR ? = 1 THEN 1 ELSE 0 END,
+             updated_at = ?
+         WHERE op_id = ? AND step_index = ? AND fencing_token = ? AND step_state = 'IN_FLIGHT'`,
+      );
+      for (const s of inFlightSteps) {
+        updateStep.run(
+          safeErr.json,
+          safeErr.redacted ? 1 : 0,
+          nowIso,
+          input.opId,
+          s.step_index,
+          input.fencingToken,
+        );
+      }
+
+      const opUpdate = this.driver
+        .prepare(
+          `UPDATE operations
+           SET state = 'OUTCOME_UNKNOWN',
+               version = version + 1,
+               error_json = COALESCE(error_json, ?),
+               redacted = CASE WHEN redacted = 1 OR ? = 1 THEN 1 ELSE 0 END,
+               updated_at = ?
+           WHERE op_id = ? AND fencing_token = ? AND version = ?`,
+        )
+        .run(
+          safeErr.json,
+          safeErr.redacted ? 1 : 0,
+          nowIso,
+          input.opId,
+          input.fencingToken,
+          input.expectedOperationVersion,
+        );
+      if (opUpdate.changes !== 1) {
+        throw new PersistenceError(
+          "CAS_CONFLICT",
+          `CAS recovery update failed for operation "${input.opId}"`,
+        );
+      }
+
+      this.driver
+        .prepare(
+          `INSERT INTO operation_events (
+             op_id, fencing_token, from_state, to_state, event_type, detail_json, created_at
+           ) VALUES (?, ?, 'IN_FLIGHT', 'OUTCOME_UNKNOWN', 'CRASH_RECOVERY_OUTCOME_UNKNOWN', ?, ?)`,
+        )
+        .run(
+          input.opId,
+          input.fencingToken,
+          JSON.stringify({
+            reason: safeReason.value,
+            recoveredStepIndices: inFlightSteps.map((s) => s.step_index),
+          }),
+          nowIso,
+        );
+
+      const updatedOp = this.driver
+        .prepare<RawOperationRow>(`SELECT * FROM operations WHERE op_id = ?`)
+        .get(input.opId);
+      const allSteps = this.driver
+        .prepare<RawStepRow>(`SELECT * FROM operation_steps WHERE op_id = ? ORDER BY step_index ASC`)
+        .all(input.opId);
+      if (!updatedOp) {
+        throw new PersistenceError("INTEGRITY_FAILED", `Failed to reload recovered operation "${input.opId}"`);
+      }
+      return {
+        operation: mapOperationRow(updatedOp),
+        steps: allSteps.map(mapStepRow),
+      };
+    });
+  }
+
   inspectRecoveryState(): RecoveryInspection {
     const quickRows = this.driver.pragma<Array<{ quick_check?: string }>>("quick_check");
     const integrityOk =
@@ -789,13 +1369,19 @@ export class SqlitePersistenceStore {
       : Array.isArray(quickRows)
         ? quickRows.map((r) => String(r?.quick_check ?? "unknown")).join("; ")
         : String(quickRows);
+    const inFlightOperations = this.listInFlightOperations();
+    const stepsByOpId: Record<string, readonly OperationStepRecord[]> = {};
+    for (const op of inFlightOperations) {
+      stepsByOpId[op.opId] = this.listOperationSteps(op.opId);
+    }
     return {
       dbPath: this.dbPath,
       integrityOk,
       quickCheck,
       schemaVersion: getSchemaVersion(this.driver),
       currentFencingToken: this.getCurrentFencingToken(),
-      inFlightOperations: this.listInFlightOperations(),
+      inFlightOperations,
+      stepsByOpId,
     };
   }
 

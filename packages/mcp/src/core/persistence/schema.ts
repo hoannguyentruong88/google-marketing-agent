@@ -1,22 +1,42 @@
-// Versioned transactional schema migrations and SQLite-enforced immutability triggers (P3.2.1).
+// Versioned transactional schema migrations and SQLite-enforced immutability triggers (P3.2.1 + P3.2.2.1).
 
 import {
   PersistenceError,
   TERMINAL_OPERATION_STATES,
+  TERMINAL_STEP_STATES,
   type SqliteDriver,
 } from "./types.js";
 
-export const CURRENT_SCHEMA_VERSION = 1;
+export const CURRENT_SCHEMA_VERSION = 2;
 
-interface SchemaMigration {
+export interface SchemaMigration {
   readonly version: number;
   readonly name: string;
+  /**
+   * SQLite requires PRAGMA foreign_keys = OFF to be executed OUTSIDE a transaction
+   * before rebuilding a table referenced by foreign keys. The runner restores
+   * PRAGMA foreign_keys = ON in a guaranteed finally block and runs PRAGMA foreign_key_check.
+   */
+  readonly requiresForeignKeysOff?: boolean;
   readonly up: (driver: SqliteDriver, nowIso: string) => void;
 }
 
-const TERMINAL_SQL_LIST = TERMINAL_OPERATION_STATES.map((s) => `'${s}'`).join(", ");
+const V1_TERMINAL_SQL_LIST = [
+  "APPLIED",
+  "NOT_APPLIED",
+  "RECONCILED_APPLIED",
+  "RECONCILED_NOT_APPLIED",
+  "ROLLED_BACK",
+  "ABANDONED",
+  "LEGACY_IMPORTED",
+]
+  .map((s) => `'${s}'`)
+  .join(", ");
 
-const MIGRATIONS: readonly SchemaMigration[] = [
+const V2_TERMINAL_SQL_LIST = TERMINAL_OPERATION_STATES.map((s) => `'${s}'`).join(", ");
+const V2_STEP_TERMINAL_SQL_LIST = TERMINAL_STEP_STATES.map((s) => `'${s}'`).join(", ");
+
+export const MIGRATIONS: readonly SchemaMigration[] = [
   {
     version: 1,
     name: "initial_p3_2_1_persistence_core",
@@ -66,7 +86,7 @@ const MIGRATIONS: readonly SchemaMigration[] = [
 
         CREATE TRIGGER IF NOT EXISTS trg_operations_terminal_immutable
         BEFORE UPDATE ON operations
-        WHEN OLD.state IN (${TERMINAL_SQL_LIST})
+        WHEN OLD.state IN (${V1_TERMINAL_SQL_LIST})
         BEGIN
           SELECT RAISE(ABORT, 'TERMINAL_STATE_IMMUTABLE');
         END;
@@ -136,6 +156,134 @@ const MIGRATIONS: readonly SchemaMigration[] = [
         .run(nowIso);
     },
   },
+  {
+    version: 2,
+    name: "p3_2_2_1_partial_applied_and_operation_steps",
+    requiresForeignKeysOff: true,
+    up: (driver: SqliteDriver) => {
+      driver.exec(`
+        CREATE TABLE operations_v2 (
+          op_id TEXT PRIMARY KEY,
+          account TEXT NOT NULL,
+          product TEXT NOT NULL CHECK (product IN ('ads', 'gtm', 'ga4')),
+          tool TEXT NOT NULL,
+          summary TEXT NOT NULL,
+          state TEXT NOT NULL CHECK (state IN (
+            'INTENT_RECORDED',
+            'IN_FLIGHT',
+            'PARTIAL_STEP',
+            'OUTCOME_UNKNOWN',
+            'APPLIED',
+            'NOT_APPLIED',
+            'PARTIAL_APPLIED',
+            'RECONCILED_APPLIED',
+            'RECONCILED_NOT_APPLIED',
+            'ROLLED_BACK',
+            'ABANDONED',
+            'LEGACY_IMPORTED'
+          )),
+          fencing_token INTEGER NOT NULL CHECK (fencing_token >= 0),
+          version INTEGER NOT NULL DEFAULT 1 CHECK (version >= 1),
+          idempotency_key TEXT,
+          provider_request_id TEXT,
+          request_payload_json TEXT,
+          result_payload_json TEXT,
+          error_json TEXT,
+          redacted INTEGER NOT NULL DEFAULT 0 CHECK (redacted IN (0, 1)),
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          UNIQUE (account, idempotency_key)
+        );
+
+        INSERT INTO operations_v2 (
+          op_id, account, product, tool, summary, state,
+          fencing_token, version, idempotency_key, provider_request_id,
+          request_payload_json, result_payload_json, error_json,
+          redacted, created_at, updated_at
+        )
+        SELECT
+          op_id, account, product, tool, summary, state,
+          fencing_token, version, idempotency_key, NULL,
+          request_payload_json, result_payload_json, error_json,
+          redacted, created_at, updated_at
+        FROM operations;
+
+        DROP TRIGGER IF EXISTS trg_operations_terminal_immutable;
+        DROP TRIGGER IF EXISTS trg_operations_no_delete;
+        DROP TABLE operations;
+        ALTER TABLE operations_v2 RENAME TO operations;
+
+        CREATE INDEX idx_operations_account_created
+          ON operations(account, created_at DESC);
+
+        CREATE INDEX idx_operations_state
+          ON operations(state);
+
+        CREATE TRIGGER trg_operations_terminal_immutable
+        BEFORE UPDATE ON operations
+        WHEN OLD.state IN (${V2_TERMINAL_SQL_LIST})
+        BEGIN
+          SELECT RAISE(ABORT, 'TERMINAL_STATE_IMMUTABLE');
+        END;
+
+        CREATE TRIGGER trg_operations_no_delete
+        BEFORE DELETE ON operations
+        BEGIN
+          SELECT RAISE(ABORT, 'OPERATIONS_DELETE_FORBIDDEN');
+        END;
+
+        CREATE TABLE operation_steps (
+          op_id TEXT NOT NULL REFERENCES operations(op_id) ON DELETE RESTRICT,
+          step_index INTEGER NOT NULL CHECK (step_index >= 1),
+          step_name TEXT NOT NULL,
+          step_state TEXT NOT NULL CHECK (step_state IN (
+            'PENDING',
+            'IN_FLIGHT',
+            'APPLIED',
+            'NOT_APPLIED',
+            'OUTCOME_UNKNOWN',
+            'RECONCILED_APPLIED',
+            'RECONCILED_NOT_APPLIED'
+          )),
+          attempt_count INTEGER NOT NULL DEFAULT 0 CHECK (attempt_count IN (0, 1)),
+          fencing_token INTEGER NOT NULL CHECK (fencing_token >= 0),
+          version INTEGER NOT NULL DEFAULT 1 CHECK (version >= 1),
+          provider_request_id TEXT,
+          artifact_json TEXT,
+          error_json TEXT,
+          redacted INTEGER NOT NULL DEFAULT 0 CHECK (redacted IN (0, 1)),
+          claimed_at TEXT,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          PRIMARY KEY (op_id, step_index)
+        );
+
+        CREATE INDEX idx_operation_steps_state
+          ON operation_steps(step_state);
+
+        CREATE TRIGGER trg_operation_steps_attempt_monotonic
+        BEFORE UPDATE ON operation_steps
+        WHEN NEW.attempt_count < OLD.attempt_count
+          OR (OLD.attempt_count = 1 AND NEW.step_state = 'PENDING')
+        BEGIN
+          SELECT RAISE(ABORT, 'STEP_ALREADY_ATTEMPTED');
+        END;
+
+        CREATE TRIGGER trg_operation_steps_terminal_immutable
+        BEFORE UPDATE ON operation_steps
+        WHEN OLD.step_state IN (${V2_STEP_TERMINAL_SQL_LIST})
+        BEGIN
+          SELECT RAISE(ABORT, 'STEP_TERMINAL_IMMUTABLE');
+        END;
+
+        CREATE TRIGGER trg_operation_steps_no_delete
+        BEFORE DELETE ON operation_steps
+        BEGIN
+          SELECT RAISE(ABORT, 'OPERATION_STEPS_DELETE_FORBIDDEN');
+        END;
+      `);
+    },
+  },
 ];
 
 export function getSchemaVersion(driver: SqliteDriver): number {
@@ -151,8 +299,15 @@ export function getSchemaVersion(driver: SqliteDriver): number {
   return row?.version ?? 0;
 }
 
-export function applySchemaMigrations(driver: SqliteDriver): number {
-  return driver.transactionImmediate(() => {
+export function applySchemaMigrations(
+  driver: SqliteDriver,
+  options?: { targetVersion?: number; migrations?: readonly SchemaMigration[] },
+): number {
+  const migrationList = options?.migrations ?? MIGRATIONS;
+  const maxSupportedVersion = options?.targetVersion ?? CURRENT_SCHEMA_VERSION;
+
+  // Ensure schema_migrations table exists before inspecting pending migrations.
+  const initialVersion = driver.transactionImmediate(() => {
     driver.exec(`
       CREATE TABLE IF NOT EXISTS schema_migrations (
         version INTEGER PRIMARY KEY,
@@ -160,28 +315,73 @@ export function applySchemaMigrations(driver: SqliteDriver): number {
         applied_at TEXT NOT NULL
       );
     `);
-
-    const currentVersion = getSchemaVersion(driver);
-    if (currentVersion > CURRENT_SCHEMA_VERSION) {
+    const v = getSchemaVersion(driver);
+    if (v > CURRENT_SCHEMA_VERSION) {
       throw new PersistenceError(
         "MIGRATION_FAILED",
-        `Database schema version ${currentVersion} is newer than supported version ${CURRENT_SCHEMA_VERSION}`,
+        `Database schema version ${v} is newer than supported version ${CURRENT_SCHEMA_VERSION}`,
       );
     }
+    return v;
+  });
 
-    const insertMigration = driver.prepare(
-      `INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)`,
-    );
+  let appliedVersion = initialVersion;
+  const pending = migrationList.filter(
+    (m) => m.version > initialVersion && m.version <= maxSupportedVersion,
+  );
 
-    let appliedVersion = currentVersion;
-    for (const migration of MIGRATIONS) {
-      if (migration.version <= currentVersion) continue;
-      const nowIso = new Date().toISOString();
-      migration.up(driver, nowIso);
-      insertMigration.run(migration.version, migration.name, nowIso);
-      appliedVersion = migration.version;
+  for (const migration of pending) {
+    const needsFkOff = migration.requiresForeignKeysOff === true;
+    if (needsFkOff) {
+      // Must be executed outside any transaction per SQLite semantics.
+      driver.pragma("foreign_keys = OFF");
     }
 
-    return appliedVersion;
-  });
+    try {
+      appliedVersion = driver.transactionImmediate(() => {
+        const currentInsideTx = getSchemaVersion(driver);
+        if (migration.version <= currentInsideTx) {
+          return currentInsideTx;
+        }
+        const nowIso = new Date().toISOString();
+        migration.up(driver, nowIso);
+        if (needsFkOff) {
+          // Validate foreign keys INSIDE the transaction before recording schema_migrations / COMMIT
+          // so any dangling reference rolls back atomically to the prior schema version.
+          const fkViolations = driver.pragma<unknown[]>("foreign_key_check");
+          if (Array.isArray(fkViolations) && fkViolations.length > 0) {
+            throw new PersistenceError(
+              "INTEGRITY_FAILED",
+              `Foreign key violations detected during schema migration v${migration.version}: ${fkViolations.length} row(s)`,
+            );
+          }
+        }
+        driver
+          .prepare(`INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)`)
+          .run(migration.version, migration.name, nowIso);
+        return migration.version;
+      });
+    } finally {
+      if (needsFkOff) {
+        driver.pragma("foreign_keys = ON");
+      }
+    }
+
+    // Fail-closed post-migration validation: full database integrity must be clean.
+    if (needsFkOff) {
+      const integrityRows = driver.pragma<Array<{ integrity_check?: string }>>("integrity_check");
+      const integrityOk =
+        Array.isArray(integrityRows) &&
+        integrityRows.length === 1 &&
+        integrityRows[0]?.integrity_check === "ok";
+      if (!integrityOk) {
+        throw new PersistenceError(
+          "INTEGRITY_FAILED",
+          `SQLite integrity_check failed after schema migration v${migration.version}`,
+        );
+      }
+    }
+  }
+
+  return appliedVersion;
 }
